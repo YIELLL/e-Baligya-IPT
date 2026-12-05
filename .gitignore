@@ -3,3 +3,7 @@ dist/
 .vite/
 *.pid
 *.bat
+.env
+.env.*
+!.env.example
+data/

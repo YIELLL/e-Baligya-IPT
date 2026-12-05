@@ -1,0 +1,84 @@
+# E-Baligya
+
+E-Baligya is a school-project marketplace with a React storefront, Express API, and local SQLite database.
+
+## Run locally (Windows)
+
+1. Install Node.js 20 or newer.
+2. Install dependencies:
+
+   ```powershell
+   npm install
+   ```
+
+3. Create a local environment file:
+
+   ```powershell
+   Copy-Item .env.example .env
+   notepad .env
+   ```
+
+   Keep `.env` private. It is ignored by Git.
+
+4. Start the website and API:
+
+   ```powershell
+   npm run dev
+   ```
+
+   Open `http://localhost:5173`. The API listens on `http://localhost:3001`, and local data is stored in `data/e-baligya.sqlite`.
+
+The first startup creates the administrator account. Use username `admin` and password `admin123` from the storefront's **Admin sign in** link. These intentionally simple credentials are for local school-project use only; do not expose this setup to the public internet or use it for a real store. Customer and seller accounts require a password of at least 6 characters. Production startup still requires the administrator's `ADMIN_PASSWORD` to be at least 12 characters.
+
+## Checkout
+
+Checkout records an order and updates inventory. Customers choose a Province, City/Municipality, and Barangay from dependent lists sourced from the bundled PSGC snapshot, and may save the address to their address book. The API validates that the selected barangay belongs to that municipality and province. Customers can choose COD, GCash, or Card as a payment preference; these choices are stored with the order only, and payment processing and delivery are not active.
+
+New orders automatically appear in the administrator and relevant seller consoles. While those consoles are open, their order lists refresh every 10 seconds; the admin notification bell and seller notification banner indicate newly received orders.
+
+## Generated presentation records
+
+Run this from the project folder to add generated marketplace activity to the local SQLite database:
+
+```powershell
+npm run seed:records
+```
+
+The script is repeatable and adds no catalog products. It removes only old generated product rows from earlier seed versions, preserves existing catalog entries, and links unowned products to the matching regional seller without changing products already assigned to another seller. It creates five customer accounts and generated order records across the 30-day window ending today. Dashboard totals are illustrative; the transactions, seller identities, customer details, and addresses are fictional. No payments or deliveries are real, and the seeded sellers have no verification documents. Seller login IDs ending in `@gmail.com` are not real mailboxes; email delivery is not configured.
+
+Seller login IDs and passwords:
+
+| Region | Username | Password |
+|---|---|---|
+| NCR | `ncr@gmail.com` | `ncr123` |
+| CAR | `car@gmail.com` | `car123` |
+| Region I | `region1@gmail.com` | `region1` |
+| Region II | `region2@gmail.com` | `region2` |
+| Region III | `region3@gmail.com` | `region3` |
+| Region IV-A | `region4a@gmail.com` | `region4a` |
+| Region IV-B | `region4b@gmail.com` | `region4b` |
+| Region V | `region5@gmail.com` | `region5` |
+| Region VI | `region6@gmail.com` | `region6` |
+| Region VII | `region7@gmail.com` | `region7` |
+| Region VIII | `region8@gmail.com` | `region8` |
+| Region IX | `region9@gmail.com` | `region9` |
+| Region X | `region10@gmail.com` | `region10` |
+| Region XI | `region11@gmail.com` | `region11` |
+| Region XII | `region12@gmail.com` | `region12` |
+| Region XIII | `region13@gmail.com` | `region13` |
+| BARMM | `barmm@gmail.com` | `barmm123` |
+
+Customer login IDs are `customer1@example.test` through `customer5@example.test`, with password `Shopper123!`. These are login IDs, not mailboxes. The seeding command refuses production and PostgreSQL databases.
+
+## Seller console
+
+Register through the account dialog as an **MSME seller**. Choose a province and city/municipality, then enter the barangay; published products inherit this complete location from the seller profile. Upload a business permit and a government-issued ID as PDF, JPG, or PNG files (up to 5 MB each). The documents are stored outside the public web directory and only an authenticated administrator can download them from **MSME Partners** to review the application. For this school project, use generated or redacted documents rather than real identity documents. Before any public/production use, add appropriate encryption, retention/deletion controls, audit logging, and a privacy notice.
+
+An administrator must approve the application in **MSME Partners**; admins can open **View / edit** to review and correct the seller’s name, contact details, store name, and location, or set a new seller password. Location and store-name corrections also update that seller’s existing product listings. After approval, sign out and back in to open the seller console. Sellers can publish products with an optional JPG, PNG, or WebP image (up to 5 MB), review stock and orders, and advance their own eligible orders from Pending to Processing, Shipped, and Delivered. Existing catalog photos are shown for catalog products that do not have a seller-uploaded image. Product images are stored outside the public web directory under `../e-baligya-private-data/product-images` by default; set `PRODUCT_IMAGES_DIR` to use another server-side directory. For orders containing products from multiple sellers, fulfillment is tracked separately for each seller; the customer-facing order status advances as each seller progresses. Sellers also see listing counts, units ordered, open orders, and order values. Customers can use **Seller** on a product card to start a conversation; customers and sellers can continue the thread in their respective **Messages** and **Customer messages** inboxes. Customers can also send a request through **Contact support**; administrators reply to registered customers in the **Support Inbox**, and replies appear in the customer’s **Messages** inbox. Guest support submissions remain visible to admins but cannot receive in-app replies. Messages stay in the app, and email notifications are not configured. Historical figures are generated and do not represent collected payments. Seller documents are kept in the private sibling directory `../e-baligya-private-data/seller-documents` by default; set `SELLER_DOCUMENTS_DIR` to use another private server-side directory.
+
+## Checks
+
+```powershell
+npm test
+npm run build
+```

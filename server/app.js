@@ -1,0 +1,1575 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import bcrypt from 'bcryptjs';
+import express from 'express';
+import multer from 'multer';
+import session from 'express-session';
+import rateLimit from 'express-rate-limit';
+import helmet from 'helmet';
+import { db } from './database.js';
+
+const serverDirectory = path.dirname(fileURLToPath(import.meta.url));
+const projectDirectory = path.resolve(serverDirectory, '..');
+const locationCatalog = JSON.parse(await readFile(path.join(serverDirectory, 'philippine-locations.json'), 'utf8'));
+const sellerDocumentsDirectory = path.resolve(projectDirectory, process.env.SELLER_DOCUMENTS_DIR || '../e-baligya-private-data/seller-documents');
+const productImagesDirectory = path.resolve(projectDirectory, process.env.PRODUCT_IMAGES_DIR || '../e-baligya-private-data/product-images');
+const isProduction = process.env.NODE_ENV === 'production';
+const sessionSecret = process.env.SESSION_SECRET || (!isProduction ? randomUUID() : '');
+const appOrigin = process.env.APP_ORIGIN || 'http://localhost:5173';
+const allowedOrderStatuses = new Set(['pending', 'processing', 'shipped', 'delivered', 'cancelled']);
+const sellerOrderStatusRanks = { pending: 0, processing: 1, shipped: 2, delivered: 3 };
+const sellerRegions = [
+  { region: 'NCR', island: 'Luzon', provinces: ['Metro Manila'] },
+  { region: 'CAR', island: 'Luzon', provinces: ['Abra', 'Apayao', 'Benguet', 'Ifugao', 'Kalinga', 'Mountain Province'] },
+  { region: 'Region I', island: 'Luzon', provinces: ['Ilocos Norte', 'Ilocos Sur', 'La Union', 'Pangasinan'] },
+  { region: 'Region II', island: 'Luzon', provinces: ['Batanes', 'Cagayan', 'Isabela', 'Nueva Vizcaya', 'Quirino'] },
+  { region: 'Region III', island: 'Luzon', provinces: ['Aurora', 'Bataan', 'Bulacan', 'Nueva Ecija', 'Pampanga', 'Tarlac', 'Zambales'] },
+  { region: 'Region IV-A', island: 'Luzon', provinces: ['Batangas', 'Cavite', 'Laguna', 'Quezon', 'Rizal'] },
+  { region: 'Region IV-B', island: 'Luzon', provinces: ['Marinduque', 'Occidental Mindoro', 'Oriental Mindoro', 'Palawan', 'Romblon'] },
+  { region: 'Region V', island: 'Luzon', provinces: ['Albay', 'Camarines Norte', 'Camarines Sur', 'Catanduanes', 'Masbate', 'Sorsogon'] },
+  { region: 'Region VI', island: 'Visayas', provinces: ['Aklan', 'Antique', 'Capiz', 'Guimaras', 'Iloilo', 'Negros Occidental'] },
+  { region: 'Region VII', island: 'Visayas', provinces: ['Bohol', 'Cebu', 'Negros Oriental', 'Siquijor'] },
+  { region: 'Region VIII', island: 'Visayas', provinces: ['Biliran', 'Eastern Samar', 'Leyte', 'Northern Samar', 'Samar', 'Southern Leyte'] },
+  { region: 'Region IX', island: 'Mindanao', provinces: ['Zamboanga del Norte', 'Zamboanga del Sur', 'Zamboanga Sibugay'] },
+  { region: 'Region X', island: 'Mindanao', provinces: ['Bukidnon', 'Camiguin', 'Lanao del Norte', 'Misamis Occidental', 'Misamis Oriental'] },
+  { region: 'Region XI', island: 'Mindanao', provinces: ['Davao de Oro', 'Davao del Norte', 'Davao del Sur', 'Davao Occidental', 'Davao Oriental'] },
+  { region: 'Region XII', island: 'Mindanao', provinces: ['Cotabato', 'Sarangani', 'South Cotabato', 'Sultan Kudarat'] },
+  { region: 'Region XIII', island: 'Mindanao', provinces: ['Agusan del Norte', 'Agusan del Sur', 'Dinagat Islands', 'Surigao del Norte', 'Surigao del Sur'] },
+  { region: 'BARMM', island: 'Mindanao', provinces: ['Basilan', 'Lanao del Sur', 'Maguindanao del Norte', 'Maguindanao del Sur', 'Sulu', 'Tawi-Tawi'] }
+];
+const sellerLocationForProvince = (province) =>
+  sellerRegions.find((region) => region.provinces.includes(province)) || null;
+const sellerDocumentFields = [
+  { field: 'businessPermit', type: 'businessPermit' },
+  { field: 'governmentId', type: 'governmentId' }
+];
+const sellerDocumentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 2, fields: 12, parts: 14 }
+}).fields(sellerDocumentFields.map(({ field }) => ({ name: field, maxCount: 1 })));
+const sellerProductImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 12, parts: 14 }
+}).single('imageFile');
+
+function parseSellerRegistrationDocuments(req, res, next) {
+  sellerDocumentUpload(req, res, (error) => {
+    if (!error) return next();
+    if (error instanceof multer.MulterError) {
+      const message = error.code === 'LIMIT_FILE_SIZE'
+        ? 'Each seller document must be 5 MB or smaller.'
+        : 'Upload one business permit and one government-issued ID.';
+      return res.status(400).json({ error: message });
+    }
+    next(error);
+  });
+}
+
+function parseSellerProductImage(req, res, next) {
+  sellerProductImageUpload(req, res, (error) => {
+    if (!error) return next();
+    if (error instanceof multer.MulterError) {
+      const message = error.code === 'LIMIT_FILE_SIZE'
+        ? 'Product images must be 5 MB or smaller.'
+        : 'Upload one product image as JPG, PNG, or WebP.';
+      return res.status(400).json({ error: message });
+    }
+    next(error);
+  });
+}
+
+function detectProductImageFormat(buffer, mimeType) {
+  const formats = [
+    {
+      extension: '.jpg',
+      mimeType: 'image/jpeg',
+      matches: buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
+    },
+    {
+      extension: '.png',
+      mimeType: 'image/png',
+      matches: buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    },
+    {
+      extension: '.webp',
+      mimeType: 'image/webp',
+      matches: buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP'
+    }
+  ];
+  return formats.find((format) => format.mimeType === mimeType && format.matches) || null;
+}
+
+function detectDocumentFormat(buffer) {
+  if (buffer.subarray(0, 5).toString('ascii') === '%PDF-') {
+    return { extension: '.pdf', mimeType: 'application/pdf' };
+  }
+  if (buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) {
+    return { extension: '.jpg', mimeType: 'image/jpeg' };
+  }
+  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return { extension: '.png', mimeType: 'image/png' };
+  }
+  return null;
+}
+
+if (!sessionSecret) {
+  throw new Error('SESSION_SECRET must be set in production.');
+}
+
+class DatabaseSessionStore extends session.Store {
+  get(id, callback) {
+    db('sessions').where({ sid: id }).first()
+      .then(async (record) => {
+        if (!record) return callback(null, null);
+        if (Date.parse(record.expires_at) <= Date.now()) {
+          await db('sessions').where({ sid: id }).delete();
+          return callback(null, null);
+        }
+        callback(null, JSON.parse(record.sess));
+      })
+      .catch(callback);
+  }
+
+  set(id, data, callback = () => {}) {
+    const expiresAt = data.cookie?.expires
+      ? new Date(data.cookie.expires).toISOString()
+      : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    db('sessions').insert({ sid: id, sess: JSON.stringify(data), expires_at: expiresAt })
+      .onConflict('sid')
+      .merge(['sess', 'expires_at'])
+      .then(() => callback())
+      .catch(callback);
+  }
+
+  touch(id, data, callback = () => {}) {
+    this.set(id, data, callback);
+  }
+
+  destroy(id, callback = () => {}) {
+    db('sessions').where({ sid: id }).delete()
+      .then(() => callback())
+      .catch(callback);
+  }
+}
+
+const sessionMiddleware = session({
+  name: 'ebaligya.sid',
+  secret: sessionSecret,
+  store: new DatabaseSessionStore(),
+  resave: false,
+  saveUninitialized: false,
+  rolling: true,
+  cookie: {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isProduction,
+    maxAge: 7 * 24 * 60 * 60 * 1000
+  }
+});
+
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', isProduction ? 1 : false);
+app.use(helmet({ contentSecurityPolicy: false }));
+
+app.use(express.json({ limit: '32kb' }));
+app.use('/api', (req, res, next) => {
+  const origin = req.get('origin');
+  if (origin && origin !== appOrigin) return res.status(403).json({ error: 'Request origin is not allowed.' });
+  next();
+});
+app.use('/api', sessionMiddleware);
+app.use('/api', rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false
+}));
+
+function publicUser(user) {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    phone: user.phone,
+    role: user.role,
+    sellerStatus: user.seller_status || null,
+    sellerProvince: user.seller_province || null,
+    sellerRegion: user.seller_region || null,
+    sellerIsland: user.seller_island || null,
+    sellerCity: user.seller_city || null,
+    sellerBarangay: user.seller_barangay || null,
+    addresses: (user.addresses || []).map((address) => ({
+      id: address.id,
+      label: address.label,
+      name: address.name,
+      phone: address.phone,
+      email: address.email,
+      address: address.address,
+      barangay: address.barangay || '',
+      city: address.city,
+      province: address.province,
+      isDefault: Boolean(address.is_default)
+    }))
+  };
+}
+
+async function loadCurrentUser(req) {
+  if (!req.session.userId) return null;
+  const user = await db('users').where({ id: req.session.userId }).first();
+  if (!user) {
+    req.session.destroy(() => {});
+    return null;
+  }
+  if (user.role === 'seller') {
+    const seller = await db('seller_profiles').where({ user_id: user.id }).first();
+    user.seller_status = seller?.status || 'pending';
+    const location = sellerLocationForProvince(seller?.province);
+    user.seller_province = seller?.province || '';
+    user.seller_region = location?.region || '';
+    user.seller_island = location?.island || '';
+    user.seller_city = seller?.city || '';
+    user.seller_barangay = seller?.barangay || '';
+  }
+  if (user.role === 'customer') {
+    user.addresses = await db('customer_addresses').where({ customer_user_id: user.id }).orderBy('created_at');
+  }
+  return user;
+}
+
+async function requireUser(req, res, next) {
+  try {
+    const user = await loadCurrentUser(req);
+    if (!user) return res.status(401).json({ error: 'Sign in is required.' });
+    req.user = user;
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
+function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!req.user || !roles.includes(req.user.role)) {
+      return res.status(403).json({ error: 'You do not have permission to perform this action.' });
+    }
+    next();
+  };
+}
+
+function validateAddress(address) {
+  if (!address || typeof address !== 'object') return false;
+  const requiredFieldsAreValid = ['name', 'phone', 'address', 'barangay', 'city', 'province'].every((field) =>
+    typeof address[field] === 'string' && address[field].trim().length > 0 && address[field].length <= 240
+  ) && address.barangay.length <= 100;
+  if (!requiredFieldsAreValid) return false;
+
+  const province = locationCatalog.provinces.find((item) => item.name === address.province);
+  const municipality = province?.municipalities.find((item) => item.name === address.city);
+  const normalizeBarangay = (name) => String(name || '').trim().toLowerCase().replace(/\s+\(pob\.\)$/i, '');
+  return Boolean(municipality?.barangays.some((barangay) =>
+    barangay === address.barangay || normalizeBarangay(barangay) === normalizeBarangay(address.barangay)
+  ));
+}
+
+function isValidPhone(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  return /^09\d{9}$/.test(digits) || /^639\d{9}$/.test(digits);
+}
+
+function orderResponse(order, items = []) {
+  return {
+    id: order.id,
+    orderNumber: order.order_number,
+    status: order.status,
+    paymentStatus: order.payment_status,
+    paymentMethod: order.payment_method,
+    deliveryAddress: JSON.parse(order.delivery_address),
+    subtotal: order.subtotal,
+    shippingFee: order.shipping_fee,
+    total: order.total,
+    createdAt: order.created_at,
+    items: items.map((item) => ({
+      productId: item.product_id,
+      sellerUserId: item.seller_user_id,
+      name: item.name,
+      maker: item.maker,
+      unitPrice: item.unit_price,
+      quantity: item.quantity
+    }))
+  };
+}
+
+function sellerMessageResponse(message) {
+  return {
+    id: message.id,
+    threadId: message.thread_id,
+    senderRole: message.sender_role,
+    productId: message.product_id,
+    productName: message.product_name,
+    senderName: message.sender_name,
+    senderEmail: message.sender_email,
+    message: message.message,
+    readAt: message.read_at,
+    createdAt: message.created_at
+  };
+}
+
+function supportMessageResponse(message) {
+  return {
+    id: message.id,
+    threadId: message.thread_id,
+    senderRole: message.sender_role,
+    senderUserId: message.sender_user_id,
+    senderName: message.sender_name,
+    senderEmail: message.sender_email,
+    orderReference: message.order_reference,
+    message: message.message,
+    readAt: message.read_at,
+    createdAt: message.created_at
+  };
+}
+
+function aggregateSellerOrderStatus(statuses, fallbackStatus) {
+  if (statuses.some((status) => status === 'cancelled')) return 'cancelled';
+  const fulfillmentStatuses = statuses.filter((status) => status in sellerOrderStatusRanks);
+  if (fulfillmentStatuses.length === 0) return fallbackStatus;
+  return fulfillmentStatuses.reduce((slowest, status) =>
+    sellerOrderStatusRanks[status] < sellerOrderStatusRanks[slowest] ? status : slowest
+  );
+}
+
+app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+
+app.get('/api/locations', (req, res) => {
+  const provinceName = String(req.query.province || '').trim();
+  const municipalityName = String(req.query.municipality || '').trim();
+  if (!provinceName) {
+    if (municipalityName) return res.status(400).json({ error: 'Select a valid province first.' });
+    return res.json({ provinces: locationCatalog.provinces.map((province) => province.name) });
+  }
+
+  const province = locationCatalog.provinces.find((item) => item.name === provinceName);
+  if (!province) return res.status(400).json({ error: 'Select a valid province.' });
+  if (!municipalityName) {
+    return res.json({ municipalities: province.municipalities.map((municipality) => municipality.name) });
+  }
+
+  const municipality = province.municipalities.find((item) => item.name === municipalityName);
+  if (!municipality) return res.status(400).json({ error: 'Select a valid city or municipality.' });
+  res.json({ barangays: municipality.barangays });
+});
+
+app.get('/api/store-config', (req, res) => {
+  res.json({
+    shippingFee: Number.parseInt(process.env.DEFAULT_SHIPPING_FEE || '120', 10)
+  });
+});
+
+app.get('/api/products', async (req, res) => {
+  const products = await db('products').where({ status: 'active' }).orderBy('region').orderBy('name');
+  res.json({ products: products.map((product) => ({
+    id: product.id,
+    name: product.name,
+    maker: product.maker,
+    region: product.region,
+    island: product.island,
+    province: product.province,
+    city: product.city,
+    barangay: product.barangay,
+    price: product.price,
+    stock: product.stock,
+    badge: product.badge,
+    description: product.description,
+    image: product.image
+  })) });
+});
+
+app.post('/api/messages', requireUser, requireRole('customer'), async (req, res) => {
+  const productId = typeof req.body?.productId === 'string' ? req.body.productId.trim() : '';
+  const messageText = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  if (!productId || productId.length > 80) return res.status(400).json({ error: 'Choose a valid product.' });
+  if (!messageText || messageText.length > 2000) {
+    return res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
+  }
+
+  const product = await db('products').where({ id: productId, status: 'active' }).first();
+  if (!product?.seller_user_id) return res.status(404).json({ error: 'The product seller is unavailable.' });
+  const sellerProfile = await db('seller_profiles').where({ user_id: product.seller_user_id }).first();
+  if (!sellerProfile || sellerProfile.status !== 'approved') {
+    return res.status(404).json({ error: 'The product seller is unavailable.' });
+  }
+
+  const messageId = randomUUID();
+  const record = {
+    id: messageId,
+    thread_id: messageId,
+    seller_user_id: product.seller_user_id,
+    customer_user_id: req.user.id,
+    product_id: product.id,
+    product_name: product.name,
+    sender_role: 'customer',
+    sender_name: req.user.name,
+    sender_email: req.user.email,
+    message: messageText,
+    read_at: null,
+    created_at: new Date().toISOString()
+  };
+  await db('seller_messages').insert(record);
+  res.status(201).json({ message: sellerMessageResponse(record) });
+});
+
+app.get('/api/customer/messages', requireUser, requireRole('customer'), async (req, res) => {
+  const messages = await db('seller_messages')
+    .where({ customer_user_id: req.user.id })
+    .orderBy('created_at', 'asc');
+  res.json({
+    messages: messages.map(sellerMessageResponse),
+    unreadCount: messages.filter((message) => message.sender_role === 'seller' && !message.read_at).length
+  });
+});
+
+app.post('/api/customer/messages/:threadId/replies', requireUser, requireRole('customer'), async (req, res) => {
+  const messageText = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  if (!messageText || messageText.length > 2000) {
+    return res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
+  }
+  const originalMessage = await db('seller_messages')
+    .where({ thread_id: req.params.threadId, customer_user_id: req.user.id })
+    .first();
+  if (!originalMessage) return res.status(404).json({ error: 'Seller conversation not found.' });
+
+  const reply = {
+    id: randomUUID(),
+    thread_id: originalMessage.thread_id,
+    seller_user_id: originalMessage.seller_user_id,
+    customer_user_id: req.user.id,
+    product_id: originalMessage.product_id,
+    product_name: originalMessage.product_name,
+    sender_role: 'customer',
+    sender_name: req.user.name,
+    sender_email: req.user.email,
+    message: messageText,
+    read_at: null,
+    created_at: new Date().toISOString()
+  };
+  await db('seller_messages').insert(reply);
+  res.status(201).json({ message: sellerMessageResponse(reply) });
+});
+
+app.patch('/api/customer/messages/:threadId/read', requireUser, requireRole('customer'), async (req, res) => {
+  const threadMessages = await db('seller_messages')
+    .where({ thread_id: req.params.threadId, customer_user_id: req.user.id })
+    .orderBy('created_at', 'asc');
+  if (!threadMessages.length) return res.status(404).json({ error: 'Seller conversation not found.' });
+  const unreadReplies = threadMessages.filter((message) => message.sender_role === 'seller' && !message.read_at);
+  if (!unreadReplies.length) return res.json({ threadId: req.params.threadId, readAt: null });
+  const readAt = new Date().toISOString();
+  await db('seller_messages')
+    .where({ thread_id: req.params.threadId, customer_user_id: req.user.id, sender_role: 'seller' })
+    .whereNull('read_at')
+    .update({ read_at: readAt });
+  res.json({ message: sellerMessageResponse({ ...unreadReplies[0], read_at: readAt }) });
+});
+
+app.post('/api/support/messages', async (req, res) => {
+  const senderEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const messageText = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  const orderReference = typeof req.body?.orderReference === 'string' ? req.body.orderReference.trim() : '';
+  if (senderEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(senderEmail)) {
+    return res.status(400).json({ error: 'Enter a valid contact email address.' });
+  }
+  if (!messageText || messageText.length > 2000) {
+    return res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
+  }
+  if (orderReference.length > 100) {
+    return res.status(400).json({ error: 'Order reference must be 100 characters or fewer.' });
+  }
+
+  const sender = req.session.userId ? await loadCurrentUser(req) : null;
+  if (sender && sender.role !== 'customer') {
+    return res.status(403).json({ error: 'Contact support messages are available to customers.' });
+  }
+  const messageId = randomUUID();
+  const record = {
+    id: messageId,
+    thread_id: messageId,
+    sender_user_id: sender?.id || null,
+    sender_role: 'customer',
+    sender_name: sender?.name || 'Customer',
+    sender_email: sender?.email || senderEmail,
+    order_reference: orderReference || null,
+    message: messageText,
+    read_at: null,
+    created_at: new Date().toISOString()
+  };
+  await db('support_messages').insert(record);
+  res.status(201).json({ message: supportMessageResponse(record) });
+});
+
+app.get('/api/customer/support/messages', requireUser, requireRole('customer'), async (req, res) => {
+  const threadIds = await db('support_messages')
+    .where({ sender_user_id: req.user.id, sender_role: 'customer' })
+    .distinct('thread_id')
+    .pluck('thread_id');
+  const messages = threadIds.length
+    ? await db('support_messages').whereIn('thread_id', threadIds).orderBy('created_at', 'asc')
+    : [];
+  res.json({
+    messages: messages.map(supportMessageResponse),
+    unreadCount: messages.filter((message) => message.sender_role === 'admin' && !message.read_at).length
+  });
+});
+
+app.post('/api/customer/support/messages/:threadId/replies', requireUser, requireRole('customer'), async (req, res) => {
+  const messageText = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  if (!messageText || messageText.length > 2000) {
+    return res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
+  }
+  const originalMessage = await db('support_messages')
+    .where({
+      thread_id: req.params.threadId,
+      sender_user_id: req.user.id,
+      sender_role: 'customer'
+    })
+    .first();
+  if (!originalMessage) return res.status(404).json({ error: 'Support conversation not found.' });
+
+  const reply = {
+    id: randomUUID(),
+    thread_id: originalMessage.thread_id,
+    sender_user_id: req.user.id,
+    sender_role: 'customer',
+    sender_name: req.user.name,
+    sender_email: req.user.email,
+    order_reference: originalMessage.order_reference,
+    message: messageText,
+    read_at: null,
+    created_at: new Date().toISOString()
+  };
+  await db('support_messages').insert(reply);
+  res.status(201).json({ message: supportMessageResponse(reply) });
+});
+
+app.patch('/api/customer/support/messages/:threadId/read', requireUser, requireRole('customer'), async (req, res) => {
+  const originalMessage = await db('support_messages')
+    .where({
+      thread_id: req.params.threadId,
+      sender_user_id: req.user.id,
+      sender_role: 'customer'
+    })
+    .first();
+  if (!originalMessage) return res.status(404).json({ error: 'Support conversation not found.' });
+
+  const unreadReplies = await db('support_messages')
+    .where({ thread_id: req.params.threadId, sender_role: 'admin' })
+    .whereNull('read_at')
+    .orderBy('created_at', 'asc');
+  if (!unreadReplies.length) return res.json({ threadId: req.params.threadId, readAt: null });
+  const readAt = new Date().toISOString();
+  await db('support_messages')
+    .where({ thread_id: req.params.threadId, sender_role: 'admin' })
+    .whereNull('read_at')
+    .update({ read_at: readAt });
+  res.json({ message: supportMessageResponse({ ...unreadReplies[0], read_at: readAt }) });
+});
+
+app.get('/api/auth/me', async (req, res, next) => {
+  try {
+    const user = await loadCurrentUser(req);
+    res.json({ user: user ? publicUser(user) : null });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many sign-in attempts. Try again later.' }
+});
+
+app.post('/api/auth/register', authLimiter, parseSellerRegistrationDocuments, async (req, res) => {
+  const { email, password, name, phone = '', role = 'customer', storeName = '', province = '', city = '', barangay = '' } = req.body || {};
+  const sellerProvince = typeof province === 'string' ? province.trim() : '';
+  const sellerCity = typeof city === 'string' ? city.trim() : '';
+  const sellerBarangay = typeof barangay === 'string' ? barangay.trim() : '';
+  const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) || normalizedEmail.length > 254) {
+    return res.status(400).json({ error: 'Enter a valid email address.' });
+  }
+  if (typeof password !== 'string' || password.length < 6 || Buffer.byteLength(password, 'utf8') > 72) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters and no more than 72 UTF-8 bytes.' });
+  }
+  if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 160) {
+    return res.status(400).json({ error: 'Enter your name.' });
+  }
+  if (typeof phone !== 'string' || !isValidPhone(phone)) {
+    return res.status(400).json({ error: 'Enter a valid Philippine mobile number.' });
+  }
+  if (!['customer', 'seller'].includes(role)) return res.status(400).json({ error: 'Invalid account type.' });
+  if (role === 'seller' && (
+    typeof storeName !== 'string' || storeName.trim().length < 2 || storeName.length > 160
+    || !sellerProvince || sellerProvince.length > 100 || !sellerLocationForProvince(sellerProvince)
+    || !sellerCity || sellerCity.length > 100 || !sellerBarangay || sellerBarangay.length > 100
+  )) {
+    return res.status(400).json({ error: 'Seller accounts need a store name, valid province, city or municipality, and barangay.' });
+  }
+  const uploadedFiles = req.files || {};
+  const uploadedSellerDocuments = [];
+  if (role === 'seller') {
+    for (const { field, type } of sellerDocumentFields) {
+      const file = uploadedFiles[field]?.[0];
+      if (!file) return res.status(400).json({ error: 'Upload both your business permit and a government-issued ID.' });
+      const format = detectDocumentFormat(file.buffer);
+      if (!format) return res.status(400).json({ error: 'Documents must be PDF, JPG, or PNG files.' });
+      uploadedSellerDocuments.push({ type, file, ...format });
+    }
+  } else if (Object.values(uploadedFiles).some((files) => files.length > 0)) {
+    return res.status(400).json({ error: 'Verification documents can only be uploaded for seller registration.' });
+  }
+
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const documentRecords = uploadedSellerDocuments.map(({ type, extension, mimeType }) => ({
+    id: randomUUID(),
+    seller_user_id: id,
+    document_type: type,
+    storage_name: `${randomUUID()}${extension}`,
+    mime_type: mimeType,
+    created_at: now
+  }));
+  const writtenDocumentNames = [];
+  try {
+    if (documentRecords.length) {
+      await mkdir(sellerDocumentsDirectory, { recursive: true, mode: 0o700 });
+      for (let index = 0; index < documentRecords.length; index += 1) {
+        const document = documentRecords[index];
+        await writeFile(
+          path.join(sellerDocumentsDirectory, document.storage_name),
+          uploadedSellerDocuments[index].file.buffer,
+          { flag: 'wx', mode: 0o600 }
+        );
+        writtenDocumentNames.push(document.storage_name);
+      }
+    }
+    await db.transaction(async (trx) => {
+      await trx('users').insert({
+        id,
+        email: normalizedEmail,
+        name: name.trim(),
+        phone: String(phone).trim().slice(0, 40),
+        password_hash: await bcrypt.hash(password, 12),
+        role,
+        created_at: now,
+        updated_at: now
+      });
+      if (role === 'seller') {
+        await trx('seller_profiles').insert({
+          user_id: id,
+          store_name: storeName.trim(),
+          business_name: '',
+          province: sellerProvince,
+          city: sellerCity,
+          barangay: sellerBarangay,
+          status: 'pending',
+          created_at: now,
+          updated_at: now
+        });
+        await trx('seller_documents').insert(documentRecords);
+      }
+    });
+  } catch (error) {
+    await Promise.all(writtenDocumentNames.map(async (storageName) => {
+      try {
+        await unlink(path.join(sellerDocumentsDirectory, storageName));
+      } catch (cleanupError) {
+        console.error('Seller document cleanup failed:', cleanupError);
+      }
+    }));
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE' || error.code === '23505') {
+      return res.status(409).json({ error: 'An account already uses this email.' });
+    }
+    throw error;
+  }
+
+  await new Promise((resolve, reject) => {
+    req.session.regenerate((error) => error ? reject(error) : resolve());
+  });
+  req.session.userId = id;
+  const user = await db('users').where({ id }).first();
+  if (role === 'seller') {
+    const location = sellerLocationForProvince(sellerProvince);
+    user.seller_status = 'pending';
+    user.seller_province = sellerProvince;
+    user.seller_region = location.region;
+    user.seller_island = location.island;
+    user.seller_city = sellerCity;
+    user.seller_barangay = sellerBarangay;
+  }
+  res.status(201).json({ user: publicUser(user) });
+});
+
+app.post('/api/auth/login', authLimiter, async (req, res) => {
+  const identifier = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const user = identifier === 'admin'
+    ? await db('users').where({ role: 'admin' }).first()
+    : await db('users').where({ email: identifier }).first();
+  if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+    return res.status(401).json({ error: 'Email or password is incorrect.' });
+  }
+  await new Promise((resolve, reject) => {
+    req.session.regenerate((error) => error ? reject(error) : resolve());
+  });
+  req.session.userId = user.id;
+  const freshUser = await loadCurrentUser(req);
+  res.json({ user: publicUser(freshUser) });
+});
+
+app.post('/api/auth/logout', requireUser, async (req, res) => {
+  await new Promise((resolve, reject) => req.session.destroy((error) => error ? reject(error) : resolve()));
+  res.clearCookie('ebaligya.sid', { httpOnly: true, sameSite: 'lax', secure: isProduction });
+  res.status(204).end();
+});
+
+app.patch('/api/auth/profile', requireUser, async (req, res) => {
+  const { name, phone } = req.body || {};
+  if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 160) {
+    return res.status(400).json({ error: 'Enter a valid name.' });
+  }
+  if (typeof phone !== 'string' || phone.trim().length > 40 || (phone.trim() && !isValidPhone(phone))) {
+    return res.status(400).json({ error: 'Enter a valid phone number.' });
+  }
+  await db('users').where({ id: req.user.id }).update({
+    name: name.trim(),
+    phone: phone.trim(),
+    updated_at: new Date().toISOString()
+  });
+  res.json({ user: publicUser({ ...req.user, name: name.trim(), phone: phone.trim() }) });
+});
+
+app.get('/api/addresses', requireUser, requireRole('customer'), async (req, res) => {
+  const addresses = await db('customer_addresses').where({ customer_user_id: req.user.id }).orderBy('created_at');
+  res.json({ addresses: publicUser({ ...req.user, addresses }).addresses });
+});
+
+app.post('/api/addresses', requireUser, requireRole('customer'), async (req, res) => {
+  const address = req.body || {};
+  if (!validateAddress(address) || (address.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address.email))) {
+    return res.status(400).json({ error: 'Enter a complete, valid delivery address.' });
+  }
+  const existing = await db('customer_addresses').where({ customer_user_id: req.user.id }).count({ count: '*' }).first();
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const record = {
+    id,
+    customer_user_id: req.user.id,
+    label: String(address.label || 'Address').trim().slice(0, 80),
+    name: address.name.trim(),
+    phone: address.phone.trim(),
+    email: String(address.email || req.user.email).trim(),
+    address: address.address.trim(),
+    barangay: address.barangay.trim(),
+    city: address.city.trim(),
+    province: address.province.trim(),
+    is_default: Boolean(address.isDefault) || Number(existing.count) === 0,
+    created_at: now,
+    updated_at: now
+  };
+  await db.transaction(async (trx) => {
+    if (record.is_default) await trx('customer_addresses').where({ customer_user_id: req.user.id }).update({ is_default: false });
+    await trx('customer_addresses').insert(record);
+  });
+  res.status(201).json({ address: publicUser({ ...req.user, addresses: [record] }).addresses[0] });
+});
+
+app.patch('/api/addresses/:addressId', requireUser, requireRole('customer'), async (req, res) => {
+  const address = req.body || {};
+  if (!validateAddress(address) || (address.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address.email))) {
+    return res.status(400).json({ error: 'Enter a complete, valid delivery address.' });
+  }
+  const existing = await db('customer_addresses').where({
+    id: req.params.addressId,
+    customer_user_id: req.user.id
+  }).first();
+  if (!existing) return res.status(404).json({ error: 'Address not found.' });
+  const changes = {
+    label: String(address.label || 'Address').trim().slice(0, 80),
+    name: address.name.trim(),
+    phone: address.phone.trim(),
+    email: String(address.email || req.user.email).trim(),
+    address: address.address.trim(),
+    barangay: address.barangay.trim(),
+    city: address.city.trim(),
+    province: address.province.trim(),
+    is_default: Boolean(address.isDefault) || existing.is_default,
+    updated_at: new Date().toISOString()
+  };
+  await db.transaction(async (trx) => {
+    if (changes.is_default) await trx('customer_addresses').where({ customer_user_id: req.user.id }).update({ is_default: false });
+    await trx('customer_addresses').where({ id: existing.id, customer_user_id: req.user.id }).update(changes);
+  });
+  res.json({ address: { id: existing.id, ...changes, isDefault: Boolean(changes.is_default) } });
+});
+
+app.delete('/api/addresses/:addressId', requireUser, requireRole('customer'), async (req, res) => {
+  const address = await db('customer_addresses').where({
+    id: req.params.addressId,
+    customer_user_id: req.user.id
+  }).first();
+  if (!address) return res.status(404).json({ error: 'Address not found.' });
+  await db.transaction(async (trx) => {
+    await trx('customer_addresses').where({ id: address.id }).delete();
+    if (address.is_default) {
+      const nextAddress = await trx('customer_addresses').where({ customer_user_id: req.user.id }).orderBy('created_at').first();
+      if (nextAddress) await trx('customer_addresses').where({ id: nextAddress.id }).update({ is_default: true });
+    }
+  });
+  res.status(204).end();
+});
+
+app.get('/api/product-images/:fileName', async (req, res, next) => {
+  const match = /^([0-9a-f-]{36})\.(jpg|png|webp)$/.exec(req.params.fileName);
+  if (!match) return res.status(404).json({ error: 'Product image not found.' });
+  const mimeType = ({ jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' })[match[2]];
+  try {
+    const image = await readFile(path.join(productImagesDirectory, req.params.fileName));
+    res.set({
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Content-Type': mimeType,
+      'X-Content-Type-Options': 'nosniff'
+    });
+    res.send(image);
+  } catch (error) {
+    if (error.code === 'ENOENT') return res.status(404).json({ error: 'Product image not found.' });
+    next(error);
+  }
+});
+
+app.get('/api/orders', requireUser, requireRole('customer'), async (req, res) => {
+  const orders = await db('orders').where({ customer_user_id: req.user.id }).orderBy('created_at', 'desc');
+  const result = [];
+  for (const order of orders) {
+    result.push(orderResponse(order, await db('order_items').where({ order_id: order.id })));
+  }
+  res.json({ orders: result });
+});
+
+app.get('/api/orders/:orderNumber', requireUser, requireRole('customer'), async (req, res) => {
+  const order = await db('orders').where({
+    order_number: req.params.orderNumber,
+    customer_user_id: req.user.id
+  }).first();
+  if (!order) return res.status(404).json({ error: 'Order not found.' });
+  res.json({ order: orderResponse(order, await db('order_items').where({ order_id: order.id })) });
+});
+
+app.post('/api/orders/checkout', requireUser, requireRole('customer'), async (req, res) => {
+  const { items, deliveryAddress } = req.body || {};
+  const requestedPaymentMethod = req.body?.paymentMethod;
+  const paymentMethod = typeof requestedPaymentMethod === 'string' ? requestedPaymentMethod : 'cod';
+  if (!Array.isArray(items) || items.length < 1 || items.length > 30) {
+    return res.status(400).json({ error: 'Choose between 1 and 30 products.' });
+  }
+  if (!['cod', 'gcash', 'card'].includes(paymentMethod)) {
+    return res.status(400).json({ error: 'Choose Cash on Delivery, GCash, or Card.' });
+  }
+  if (!validateAddress(deliveryAddress)) {
+    return res.status(400).json({ error: 'Enter a complete delivery address.' });
+  }
+
+  const normalizedItems = new Map();
+  for (const item of items) {
+    if (typeof item.productId !== 'string' || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 30) {
+      return res.status(400).json({ error: 'A product or quantity is invalid.' });
+    }
+    normalizedItems.set(item.productId, (normalizedItems.get(item.productId) || 0) + item.quantity);
+  }
+  if ([...normalizedItems.values()].some((quantity) => quantity > 30)) {
+    return res.status(400).json({ error: 'Product quantity exceeds the order limit.' });
+  }
+
+  const orderId = randomUUID();
+  const orderNumber = `EB-${new Date().getFullYear()}-${randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`;
+  const now = new Date().toISOString();
+  const shippingFee = Number.parseInt(process.env.DEFAULT_SHIPPING_FEE || '120', 10);
+  let orderItems;
+  let subtotal = 0;
+  try {
+    await db.transaction(async (trx) => {
+      orderItems = [];
+      for (const [productId, quantity] of normalizedItems) {
+        let query = trx('products').where({ id: productId, status: 'active' });
+        if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') query = query.forUpdate();
+        const product = await query.first();
+        if (!product) throw Object.assign(new Error('A selected product is no longer available.'), { status: 409 });
+        if (product.stock < quantity) throw Object.assign(new Error(`Only ${product.stock} ${product.name} are in stock.`), { status: 409 });
+        const updated = await trx('products').where({ id: productId }).where('stock', '>=', quantity).decrement('stock', quantity);
+        if (!updated) throw Object.assign(new Error(`Stock changed for ${product.name}. Please review your basket.`), { status: 409 });
+        subtotal += product.price * quantity;
+        orderItems.push({
+          id: randomUUID(),
+          order_id: orderId,
+          product_id: product.id,
+          seller_user_id: product.seller_user_id,
+          name: product.name,
+          maker: product.maker,
+          unit_price: product.price,
+          quantity
+        });
+      }
+
+      await trx('orders').insert({
+        id: orderId,
+        order_number: orderNumber,
+        customer_user_id: req.user.id,
+        status: 'pending',
+        payment_status: 'demo',
+        payment_method: paymentMethod,
+        delivery_address: JSON.stringify({
+          name: deliveryAddress.name.trim(),
+          phone: deliveryAddress.phone.trim(),
+          email: String(deliveryAddress.email || '').trim(),
+          address: deliveryAddress.address.trim(),
+          barangay: deliveryAddress.barangay.trim(),
+          city: deliveryAddress.city.trim(),
+          province: deliveryAddress.province.trim(),
+          deliveryNotes: typeof deliveryAddress.deliveryNotes === 'string'
+            ? deliveryAddress.deliveryNotes.trim().slice(0, 500)
+            : ''
+        }),
+        subtotal,
+        shipping_fee: shippingFee,
+        total: subtotal + shippingFee,
+        created_at: now,
+        updated_at: now
+      });
+      await trx('order_items').insert(orderItems);
+      const sellerIds = [...new Set(orderItems.map((item) => item.seller_user_id).filter(Boolean))];
+      if (sellerIds.length) {
+        await trx('seller_order_statuses').insert(sellerIds.map((sellerUserId) => ({
+          order_id: orderId,
+          seller_user_id: sellerUserId,
+          status: 'pending',
+          updated_at: now
+        })));
+      }
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
+  const order = await db('orders').where({ id: orderId }).first();
+  return res.status(201).json({ order: orderResponse(order, orderItems) });
+});
+
+app.post('/api/seller/products', requireUser, requireRole('seller'), parseSellerProductImage, async (req, res) => {
+  const seller = await db('seller_profiles').where({ user_id: req.user.id }).first();
+  if (!seller || seller.status !== 'approved') {
+    return res.status(403).json({ error: 'Your seller account must be approved before adding products.' });
+  }
+  const {
+    name,
+    price: rawPrice,
+    stock: rawStock,
+    description = ''
+  } = req.body || {};
+  const price = Number(rawPrice);
+  const stock = Number(rawStock);
+  const sellerLocation = sellerLocationForProvince(seller.province);
+  if (!sellerLocation) {
+    return res.status(400).json({ error: 'Your seller account has an unsupported province. Contact the administrator.' });
+  }
+  if (!seller.city || !seller.barangay) {
+    return res.status(400).json({ error: 'Your seller location needs a city or municipality and barangay. Contact the administrator to update your profile.' });
+  }
+  if (typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ error: 'Product name is required.' });
+  }
+  if (!Number.isInteger(price) || price < 1 || price > 10000000 || !Number.isInteger(stock) || stock < 0 || stock > 1000000) {
+    return res.status(400).json({ error: 'Enter a valid price and stock quantity.' });
+  }
+  const imageFormat = req.file ? detectProductImageFormat(req.file.buffer, req.file.mimetype) : null;
+  if (req.file && !imageFormat) {
+    return res.status(400).json({ error: 'Choose a valid JPG, PNG, or WebP image.' });
+  }
+  const imageFileName = imageFormat ? `${randomUUID()}${imageFormat.extension}` : '';
+  const imagePath = imageFileName ? path.join(productImagesDirectory, imageFileName) : '';
+  const product = {
+    id: `seller-${randomUUID()}`,
+    name: name.trim().slice(0, 180),
+    maker: seller.store_name,
+    region: sellerLocation.region,
+    island: sellerLocation.island,
+    province: seller.province,
+    city: seller.city,
+    barangay: seller.barangay,
+    price,
+    stock,
+    badge: '',
+    description: String(description).trim().slice(0, 2000),
+    image: imageFileName ? `/api/product-images/${imageFileName}` : '',
+    status: 'active',
+    seller_user_id: req.user.id,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString()
+  };
+  try {
+    if (req.file) {
+      await mkdir(productImagesDirectory, { recursive: true });
+      await writeFile(imagePath, req.file.buffer, { flag: 'wx' });
+    }
+    await db('products').insert(product);
+  } catch (error) {
+    if (imagePath) {
+      try {
+        await unlink(imagePath);
+      } catch (cleanupError) {
+        if (cleanupError.code !== 'ENOENT') {
+          console.error('Failed to remove product image after product creation failed:', cleanupError);
+        }
+      }
+    }
+    throw error;
+  }
+  res.status(201).json({ product });
+});
+
+app.get('/api/seller/products', requireUser, requireRole('seller'), async (req, res) => {
+  const products = await db('products').where({ seller_user_id: req.user.id }).orderBy('created_at', 'desc');
+  res.json({ products });
+});
+
+app.get('/api/seller/orders', requireUser, requireRole('seller'), async (req, res) => {
+  const sellerItems = await db('order_items').where({ seller_user_id: req.user.id });
+  const orderIds = [...new Set(sellerItems.map((item) => item.order_id))];
+  const orders = orderIds.length ? await db('orders').whereIn('id', orderIds).orderBy('created_at', 'desc') : [];
+  const sellerStatuses = orderIds.length
+    ? await db('seller_order_statuses').where({ seller_user_id: req.user.id }).whereIn('order_id', orderIds)
+    : [];
+  const statusByOrderId = new Map(sellerStatuses.map((status) => [status.order_id, status.status]));
+  const result = [];
+  for (const order of orders) {
+    result.push({
+      ...orderResponse(order, sellerItems.filter((item) => item.order_id === order.id)),
+      status: statusByOrderId.get(order.id) || order.status
+    });
+  }
+  res.json({ orders: result });
+});
+
+app.patch('/api/seller/orders/:orderId/status', requireUser, requireRole('seller'), async (req, res) => {
+  const { status } = req.body || {};
+  if (!['processing', 'shipped', 'delivered'].includes(status)) {
+    return res.status(400).json({ error: 'Choose a valid next fulfillment status.' });
+  }
+
+  let updatedOrder;
+  try {
+    await db.transaction(async (trx) => {
+      let orderQuery = trx('orders').where({ id: req.params.orderId });
+      if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') orderQuery = orderQuery.forUpdate();
+      const order = await orderQuery.first();
+      if (!order) throw Object.assign(new Error('Order not found.'), { status: 404 });
+      if (order.status === 'cancelled') {
+        throw Object.assign(new Error('Cancelled orders cannot be updated.'), { status: 409 });
+      }
+      if (!['paid', 'demo'].includes(order.payment_status)) {
+        throw Object.assign(new Error('Only confirmed orders can be processed.'), { status: 409 });
+      }
+
+      const sellerItem = await trx('order_items')
+        .where({ order_id: order.id, seller_user_id: req.user.id })
+        .first();
+      if (!sellerItem) throw Object.assign(new Error('Order not found.'), { status: 404 });
+
+      let sellerStatusQuery = trx('seller_order_statuses')
+        .where({ order_id: order.id, seller_user_id: req.user.id });
+      if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') {
+        sellerStatusQuery = sellerStatusQuery.forUpdate();
+      }
+      let sellerStatus = await sellerStatusQuery.first();
+      if (!sellerStatus) {
+        sellerStatus = {
+          order_id: order.id,
+          seller_user_id: req.user.id,
+          status: order.status,
+          updated_at: order.updated_at
+        };
+        await trx('seller_order_statuses').insert(sellerStatus);
+      }
+
+      const nextStatus = {
+        pending: 'processing',
+        processing: 'shipped',
+        shipped: 'delivered'
+      }[sellerStatus.status];
+      if (!nextStatus) {
+        throw Object.assign(new Error('Delivered orders cannot be updated further.'), { status: 409 });
+      }
+      if (status !== nextStatus) {
+        throw Object.assign(new Error(`Move this order to ${nextStatus} next.`), { status: 409 });
+      }
+
+      const updatedAt = new Date().toISOString();
+      await trx('seller_order_statuses')
+        .where({ order_id: order.id, seller_user_id: req.user.id })
+        .update({ status, updated_at: updatedAt });
+      const allSellerStatuses = await trx('seller_order_statuses')
+        .where({ order_id: order.id })
+        .pluck('status');
+      const orderStatus = aggregateSellerOrderStatus(allSellerStatuses, order.status);
+      await trx('orders').where({ id: order.id }).update({ status: orderStatus, updated_at: updatedAt });
+      updatedOrder = {
+        id: order.id,
+        orderNumber: order.order_number,
+        sellerStatus: status,
+        orderStatus
+      };
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
+  res.json({ order: updatedOrder });
+});
+
+app.get('/api/seller/messages', requireUser, requireRole('seller'), async (req, res) => {
+  const messages = await db('seller_messages')
+    .where({ seller_user_id: req.user.id })
+    .orderBy('created_at', 'asc');
+  res.json({
+    messages: messages.map(sellerMessageResponse),
+    unreadCount: messages.filter((message) => message.sender_role === 'customer' && !message.read_at).length
+  });
+});
+
+app.post('/api/seller/messages/:threadId/replies', requireUser, requireRole('seller'), async (req, res) => {
+  const messageText = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  if (!messageText || messageText.length > 2000) {
+    return res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
+  }
+  const originalMessage = await db('seller_messages')
+    .where({ thread_id: req.params.threadId, seller_user_id: req.user.id })
+    .first();
+  if (!originalMessage) return res.status(404).json({ error: 'Seller conversation not found.' });
+
+  const reply = {
+    id: randomUUID(),
+    thread_id: originalMessage.thread_id,
+    seller_user_id: req.user.id,
+    customer_user_id: originalMessage.customer_user_id,
+    product_id: originalMessage.product_id,
+    product_name: originalMessage.product_name,
+    sender_role: 'seller',
+    sender_name: req.user.name,
+    sender_email: req.user.email,
+    message: messageText,
+    read_at: null,
+    created_at: new Date().toISOString()
+  };
+  await db('seller_messages').insert(reply);
+  res.status(201).json({ message: sellerMessageResponse(reply) });
+});
+
+app.patch('/api/seller/messages/:threadId/read', requireUser, requireRole('seller'), async (req, res) => {
+  const threadMessages = await db('seller_messages')
+    .where({ thread_id: req.params.threadId, seller_user_id: req.user.id })
+    .orderBy('created_at', 'asc');
+  if (!threadMessages.length) return res.status(404).json({ error: 'Seller conversation not found.' });
+  const readAt = new Date().toISOString();
+  await db('seller_messages')
+    .where({ thread_id: req.params.threadId, seller_user_id: req.user.id, sender_role: 'customer' })
+    .whereNull('read_at')
+    .update({ read_at: readAt });
+  const firstCustomerMessage = threadMessages.find((message) => message.sender_role === 'customer');
+  res.json({
+    message: sellerMessageResponse({
+      ...(firstCustomerMessage || threadMessages[0]),
+      read_at: firstCustomerMessage ? readAt : threadMessages[0].read_at
+    })
+  });
+});
+
+app.get('/api/admin/support/messages', requireUser, requireRole('admin'), async (req, res) => {
+  const [messages, unread] = await Promise.all([
+    db('support_messages').orderBy('created_at', 'asc').limit(1000),
+    db('support_messages').where({ sender_role: 'customer' }).whereNull('read_at').count({ count: '*' }).first()
+  ]);
+  res.json({
+    messages: messages.map(supportMessageResponse),
+    unreadCount: Number(unread.count)
+  });
+});
+
+app.post('/api/admin/support/messages/:threadId/replies', requireUser, requireRole('admin'), async (req, res) => {
+  const messageText = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  if (!messageText || messageText.length > 2000) {
+    return res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
+  }
+  const originalMessage = await db('support_messages')
+    .where({ thread_id: req.params.threadId, sender_role: 'customer' })
+    .orderBy('created_at', 'asc')
+    .first();
+  if (!originalMessage) return res.status(404).json({ error: 'Support conversation not found.' });
+  if (!originalMessage.sender_user_id) {
+    return res.status(409).json({ error: 'In-app replies are available only for signed-in customers.' });
+  }
+
+  const reply = {
+    id: randomUUID(),
+    thread_id: originalMessage.thread_id,
+    sender_user_id: req.user.id,
+    sender_role: 'admin',
+    sender_name: req.user.name,
+    sender_email: req.user.email,
+    order_reference: originalMessage.order_reference,
+    message: messageText,
+    read_at: null,
+    created_at: new Date().toISOString()
+  };
+  await db('support_messages').insert(reply);
+  res.status(201).json({ message: supportMessageResponse(reply) });
+});
+
+app.patch('/api/admin/support/messages/:threadId/read', requireUser, requireRole('admin'), async (req, res) => {
+  const threadMessages = await db('support_messages')
+    .where({ thread_id: req.params.threadId })
+    .orderBy('created_at', 'asc');
+  if (!threadMessages.length) return res.status(404).json({ error: 'Support conversation not found.' });
+  const readAt = new Date().toISOString();
+  await db('support_messages')
+    .where({ thread_id: req.params.threadId, sender_role: 'customer' })
+    .whereNull('read_at')
+    .update({ read_at: readAt });
+  const firstCustomerMessage = threadMessages.find((message) => message.sender_role === 'customer');
+  res.json({
+    message: supportMessageResponse({
+      ...(firstCustomerMessage || threadMessages[0]),
+      read_at: firstCustomerMessage ? readAt : threadMessages[0].read_at
+    })
+  });
+});
+
+app.get('/api/admin/summary', requireUser, requireRole('admin'), async (req, res) => {
+  const [orders, users, sellers, products, revenue] = await Promise.all([
+    db('orders').count({ count: '*' }).first(),
+    db('users').where({ role: 'customer' }).count({ count: '*' }).first(),
+    db('seller_profiles').count({ count: '*' }).first(),
+    db('products').count({ count: '*' }).first(),
+    db('orders').where({ payment_status: 'paid' }).sum({ total: 'total' }).first()
+  ]);
+  res.json({
+    orders: Number(orders.count),
+    customers: Number(users.count),
+    sellers: Number(sellers.count),
+    products: Number(products.count),
+    revenue: Number(revenue.total || 0)
+  });
+});
+
+app.get('/api/admin/orders', requireUser, requireRole('admin'), async (req, res) => {
+  const orders = await db('orders').orderBy('created_at', 'desc').limit(500);
+  const result = [];
+  for (const order of orders) {
+    const [items, customer] = await Promise.all([
+      db('order_items').where({ order_id: order.id }),
+      db('users').where({ id: order.customer_user_id }).select('name', 'email').first()
+    ]);
+    result.push({
+      ...orderResponse(order, items),
+      customerName: customer?.name || '',
+      customerEmail: customer?.email || ''
+    });
+  }
+  res.json({ orders: result });
+});
+
+app.patch('/api/admin/orders/:orderId/status', requireUser, requireRole('admin'), async (req, res) => {
+  const { status } = req.body || {};
+  if (!allowedOrderStatuses.has(status)) return res.status(400).json({ error: 'Invalid order status.' });
+  let updatedOrder;
+  try {
+    await db.transaction(async (trx) => {
+      let orderQuery = trx('orders').where({ id: req.params.orderId });
+      if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') orderQuery = orderQuery.forUpdate();
+      const order = await orderQuery.first();
+      if (!order) throw Object.assign(new Error('Order not found.'), { status: 404 });
+      if (!['paid', 'demo'].includes(order.payment_status) && ['processing', 'shipped', 'delivered'].includes(status)) {
+        throw Object.assign(new Error('Only demo orders can be processed in this school-project checkout.'), { status: 409 });
+      }
+      if (order.payment_status === 'paid' && status === 'cancelled') {
+        throw Object.assign(new Error('Paid legacy orders cannot be cancelled without a refund.'), { status: 409 });
+      }
+      if (order.status === 'cancelled' && status !== 'cancelled') {
+        throw Object.assign(new Error('Cancelled orders cannot be reopened.'), { status: 409 });
+      }
+      if (status === 'cancelled' && order.status !== 'cancelled') {
+        const items = await trx('order_items').where({ order_id: order.id });
+        for (const item of items) {
+          await trx('products').where({ id: item.product_id }).increment('stock', item.quantity);
+        }
+      }
+      const updatedAt = new Date().toISOString();
+      await trx('orders').where({ id: order.id }).update({ status, updated_at: updatedAt });
+      await trx('seller_order_statuses').where({ order_id: order.id }).update({
+        status,
+        updated_at: updatedAt
+      });
+      updatedOrder = { id: order.id, orderNumber: order.order_number, status };
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
+  res.json({ order: updatedOrder });
+});
+
+app.get('/api/admin/sellers', requireUser, requireRole('admin'), async (req, res) => {
+  const sellers = await db('seller_profiles')
+    .join('users', 'seller_profiles.user_id', 'users.id')
+    .select(
+      'users.id',
+      'users.email',
+      'users.name',
+      'users.phone',
+      'seller_profiles.store_name',
+      'seller_profiles.business_name',
+      'seller_profiles.province',
+      'seller_profiles.city',
+      'seller_profiles.barangay',
+      'seller_profiles.status'
+    )
+    .orderBy('seller_profiles.created_at', 'desc');
+  const documents = sellers.length
+    ? await db('seller_documents').whereIn('seller_user_id', sellers.map((seller) => seller.id))
+      .select('seller_user_id', 'document_type')
+    : [];
+  const documentTypesBySeller = new Map();
+  for (const document of documents) {
+    const types = documentTypesBySeller.get(document.seller_user_id) || [];
+    types.push(document.document_type);
+    documentTypesBySeller.set(document.seller_user_id, types);
+  }
+  res.json({
+    sellers: sellers.map((seller) => ({
+      ...seller,
+      region: sellerLocationForProvince(seller.province)?.region || '',
+      island: sellerLocationForProvince(seller.province)?.island || '',
+      documents: documentTypesBySeller.get(seller.id) || []
+    }))
+  });
+});
+
+app.get('/api/admin/sellers/:sellerId/documents/:documentType', requireUser, requireRole('admin'), async (req, res, next) => {
+  try {
+    const allowedTypes = new Set(sellerDocumentFields.map(({ type }) => type));
+    if (!allowedTypes.has(req.params.documentType)) return res.status(404).json({ error: 'Seller document not found.' });
+    const document = await db('seller_documents')
+      .where({ seller_user_id: req.params.sellerId, document_type: req.params.documentType })
+      .first();
+    if (!document) return res.status(404).json({ error: 'Seller document not found.' });
+    if (!/^[\da-f-]{36}\.(pdf|jpg|png)$/.test(document.storage_name)) {
+      throw new Error('Stored seller document name is invalid.');
+    }
+    let content;
+    try {
+      content = await readFile(path.join(sellerDocumentsDirectory, document.storage_name));
+    } catch (error) {
+      if (error.code === 'ENOENT') return res.status(404).json({ error: 'Seller document file is unavailable.' });
+      throw error;
+    }
+    const extension = path.extname(document.storage_name);
+    const label = req.params.documentType === 'businessPermit' ? 'business-permit' : 'government-id';
+    res.set({
+      'Cache-Control': 'private, no-store',
+      'Content-Disposition': `attachment; filename="${label}${extension}"`,
+      'Content-Type': document.mime_type,
+      'X-Content-Type-Options': 'nosniff'
+    });
+    res.send(content);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.patch('/api/admin/sellers/:sellerId/password', requireUser, requireRole('admin'), async (req, res) => {
+  const { password } = req.body || {};
+  if (typeof password !== 'string' || password.length < 6 || Buffer.byteLength(password, 'utf8') > 72) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters and no more than 72 bytes.' });
+  }
+
+  const seller = await db('users')
+    .join('seller_profiles', 'users.id', 'seller_profiles.user_id')
+    .where({ 'users.id': req.params.sellerId, 'users.role': 'seller' })
+    .select('users.id')
+    .first();
+  if (!seller) return res.status(404).json({ error: 'Seller account not found.' });
+
+  const passwordHash = await bcrypt.hash(password, 12);
+  await db('users').where({ id: seller.id }).update({
+    password_hash: passwordHash,
+    updated_at: new Date().toISOString()
+  });
+  res.status(204).end();
+});
+
+app.patch('/api/admin/sellers/:sellerId', requireUser, requireRole('admin'), async (req, res) => {
+  const { name, email, phone, storeName, province, city, barangay } = req.body || {};
+  const normalizedName = typeof name === 'string' ? name.trim() : '';
+  const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const normalizedPhone = typeof phone === 'string' ? phone.trim() : '';
+  const normalizedStoreName = typeof storeName === 'string' ? storeName.trim() : '';
+  const normalizedProvince = typeof province === 'string' ? province.trim() : '';
+  const normalizedCity = typeof city === 'string' ? city.trim() : '';
+  const normalizedBarangay = typeof barangay === 'string' ? barangay.trim() : '';
+  const sellerLocation = sellerLocationForProvince(normalizedProvince);
+
+  if (normalizedName.length < 2 || normalizedName.length > 160) {
+    return res.status(400).json({ error: 'Seller name must be between 2 and 160 characters.' });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) || normalizedEmail.length > 254) {
+    return res.status(400).json({ error: 'Enter a valid seller email address.' });
+  }
+  if (!isValidPhone(normalizedPhone) || normalizedPhone.length > 40) {
+    return res.status(400).json({ error: 'Enter a valid Philippine mobile number.' });
+  }
+  if (normalizedStoreName.length < 2 || normalizedStoreName.length > 160) {
+    return res.status(400).json({ error: 'Store name must be between 2 and 160 characters.' });
+  }
+  if (!sellerLocation) return res.status(400).json({ error: 'Choose a valid business province.' });
+  if (!normalizedCity || normalizedCity.length > 100) {
+    return res.status(400).json({ error: 'Enter a city or municipality up to 100 characters.' });
+  }
+  if (!normalizedBarangay || normalizedBarangay.length > 100) {
+    return res.status(400).json({ error: 'Enter a barangay up to 100 characters.' });
+  }
+
+  let updatedSeller;
+  try {
+    await db.transaction(async (trx) => {
+      const profile = await trx('seller_profiles').where({ user_id: req.params.sellerId }).first();
+      if (!profile) throw Object.assign(new Error('Seller account not found.'), { status: 404 });
+
+      const updatedAt = new Date().toISOString();
+      await trx('users').where({ id: req.params.sellerId }).update({
+        name: normalizedName,
+        email: normalizedEmail,
+        phone: normalizedPhone,
+        updated_at: updatedAt
+      });
+      await trx('seller_profiles').where({ user_id: req.params.sellerId }).update({
+        store_name: normalizedStoreName,
+        province: normalizedProvince,
+        city: normalizedCity,
+        barangay: normalizedBarangay,
+        updated_at: updatedAt
+      });
+      await trx('products').where({ seller_user_id: req.params.sellerId }).update({
+        maker: normalizedStoreName,
+        region: sellerLocation.region,
+        island: sellerLocation.island,
+        province: normalizedProvince,
+        city: normalizedCity,
+        barangay: normalizedBarangay,
+        updated_at: updatedAt
+      });
+
+      const user = await trx('users').where({ id: req.params.sellerId }).first();
+      const sellerProfile = await trx('seller_profiles').where({ user_id: req.params.sellerId }).first();
+      const documents = await trx('seller_documents')
+        .where({ seller_user_id: req.params.sellerId })
+        .select('document_type');
+      updatedSeller = {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        phone: user.phone,
+        store_name: sellerProfile.store_name,
+        business_name: sellerProfile.business_name,
+        province: sellerProfile.province,
+        city: sellerProfile.city,
+        barangay: sellerProfile.barangay,
+        region: sellerLocation.region,
+        island: sellerLocation.island,
+        status: sellerProfile.status,
+        documents: documents.map((document) => document.document_type)
+      };
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE' || error.code === '23505') {
+      return res.status(409).json({ error: 'Another account already uses this email address.' });
+    }
+    throw error;
+  }
+  res.json({ seller: updatedSeller });
+});
+
+app.patch('/api/admin/sellers/:sellerId/status', requireUser, requireRole('admin'), async (req, res) => {
+  const { status } = req.body || {};
+  if (!['approved', 'rejected', 'pending'].includes(status)) return res.status(400).json({ error: 'Invalid seller status.' });
+  const updated = await db('seller_profiles').where({ user_id: req.params.sellerId }).update({
+    status,
+    updated_at: new Date().toISOString()
+  });
+  if (!updated) return res.status(404).json({ error: 'Seller account not found.' });
+  res.json({ sellerId: req.params.sellerId, status });
+});
+
+app.get('/api/admin/products', requireUser, requireRole('admin'), async (req, res) => {
+  const products = await db('products').orderBy('created_at', 'desc');
+  res.json({ products });
+});
+
+app.patch('/api/admin/products/:productId', requireUser, requireRole('admin'), async (req, res) => {
+  const changes = {};
+  if (req.body?.stock !== undefined) {
+    if (!Number.isInteger(req.body.stock) || req.body.stock < 0 || req.body.stock > 1000000) {
+      return res.status(400).json({ error: 'Stock must be a non-negative whole number.' });
+    }
+    changes.stock = req.body.stock;
+  }
+  if (req.body?.price !== undefined) {
+    if (!Number.isInteger(req.body.price) || req.body.price < 1 || req.body.price > 10000000) {
+      return res.status(400).json({ error: 'Enter a valid product price.' });
+    }
+    changes.price = req.body.price;
+  }
+  if (req.body?.status !== undefined) {
+    if (!['active', 'pending', 'suspended'].includes(req.body.status)) {
+      return res.status(400).json({ error: 'Invalid product status.' });
+    }
+    changes.status = req.body.status;
+  }
+  if (!Object.keys(changes).length) return res.status(400).json({ error: 'No product changes were provided.' });
+  changes.updated_at = new Date().toISOString();
+  const updated = await db('products').where({ id: req.params.productId }).update(changes);
+  if (!updated) return res.status(404).json({ error: 'Product not found.' });
+  res.json({ productId: req.params.productId, ...changes });
+});
+
+app.get('/api/admin/customers', requireUser, requireRole('admin'), async (req, res) => {
+  const customers = await db('users').where({ role: 'customer' })
+    .select('id', 'email', 'name', 'phone', 'created_at')
+    .orderBy('created_at', 'desc');
+  res.json({ customers });
+});
+
+if (isProduction) {
+  app.use(express.static(path.join(projectDirectory, 'dist'), { index: false, maxAge: '1h' }));
+  app.get(/^(?!\/api\/).*/, (req, res) => res.sendFile(path.join(projectDirectory, 'dist', 'index.html')));
+}
+
+app.use((error, req, res, next) => {
+  console.error('Unhandled API error:', error);
+  if (res.headersSent) return next(error);
+  res.status(500).json({ error: 'An unexpected server error occurred.' });
+});
+
+export default app;

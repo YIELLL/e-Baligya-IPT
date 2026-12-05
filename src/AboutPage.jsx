@@ -22,7 +22,7 @@ export default function AboutPage({ onBackToShop, onOpenFlowchart }) {
         <span className="relative text-2xs font-semibold uppercase tracking-wider text-gray-400">Platform Overview</span>
         <h1 className="relative mt-2 font-serif text-3xl font-bold tracking-tight text-gray-900 sm:text-4xl">About E-Baligya</h1>
         <p className="relative mt-3 text-base leading-relaxed text-gray-600">
-          A dedicated inter-island digital marketplace built to connect authentic regional Filipino MSMEs directly with buyers nationwide, eliminating predatory middlemen while securing transactions through automated milestone escrow.
+          A school-project marketplace connecting regional Filipino MSME products with buyers. This environment contains generated presentation records; checkout does not collect or transfer money.
         </p>
       </header>
 
@@ -59,7 +59,7 @@ export default function AboutPage({ onBackToShop, onOpenFlowchart }) {
             <div className="p-5">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-500">Logistics &amp; Trust</h3>
               <p className="mt-2 text-sm leading-relaxed text-gray-700">
-                Through integrated domestic routing and buyer-confirmed escrow disbursements, both producers and customers participate in a transparent, accountable transaction lifecycle.
+                Customers can record orders and sellers can update fulfillment status. No payment provider or escrow is connected.
               </p>
             </div>
           </div>
@@ -101,9 +101,9 @@ export default function AboutPage({ onBackToShop, onOpenFlowchart }) {
             },
             {
               step: '03',
-              title: 'Checkout & Escrow Holding',
-              description: 'Buyers select preferred Philippine payment channels (GCash, Maya, Card, COD) and confirm address. Funds are held in escrow rather than direct release.',
-              icon: 'fa-shield-halved'
+              title: 'Checkout',
+              description: 'Customers confirm a delivery address and place an order. The order and stock change are saved, but no payment is collected and no delivery is arranged.',
+              icon: 'fa-bag-shopping'
             },
             {
               step: '04',
@@ -113,8 +113,8 @@ export default function AboutPage({ onBackToShop, onOpenFlowchart }) {
             },
             {
               step: '05',
-              title: 'Delivery Confirmation & Payout',
-              description: 'Doorstep handover is logged and confirmed by the recipient. Confirmation automatically triggers the escrow release to the regional producer.',
+              title: 'Shipping Status',
+              description: 'Administrators can show order processing and delivery status updates. No funds are transferred to sellers.',
               icon: 'fa-circle-check'
             },
             {
