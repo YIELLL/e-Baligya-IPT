@@ -1,6 +1,6 @@
 export async function assignUnownedRegionalProducts(trx, region, sellerUserId, storeName) {
   const products = await trx('products')
-    .where({ region })
+    .whereIn('province', trx('provinces').where({ region_code: region }).select('name'))
     .whereNull('seller_user_id')
     .whereNot('id', 'like', 'demo-product-%')
     .orderBy('name');

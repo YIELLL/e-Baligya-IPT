@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from './api.js';
 import PhilippineSun from './PhilippineSun.jsx';
+import Modal from './Modal.jsx';
+import { ProductReviews, RatingSummary } from './Reviews.jsx';
 import SalesOverview from './SalesOverview.jsx';
 import { groupMessageThreads } from './messageThreads.js';
-import { delicacies } from './products.js';
 
 const formatPeso = (amount) => new Intl.NumberFormat('en-PH', {
   style: 'currency',
@@ -65,10 +66,10 @@ const SELLER_NAV_ITEMS = [
 ];
 
 const fieldClassName = 'mt-1 w-full rounded-md border border-gray-200 bg-white px-3 py-2.5 text-sm font-normal text-gray-900 focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100';
-const catalogProductsById = new Map(delicacies.map((product) => [product.id, product]));
 
 export default function SellerDashboard({ user, onBrowse, onLogout, onProductCreated }) {
   const [products, setProducts] = useState([]);
+  const [reviewsProduct, setReviewsProduct] = useState(null);
   const [orders, setOrders] = useState([]);
   const [messages, setMessages] = useState([]);
   const [adminMessages, setAdminMessages] = useState([]);
@@ -163,10 +164,7 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
         apiRequest('/seller/products'),
         apiRequest('/seller/orders')
       ]);
-      setProducts((productPayload.products || []).map((product) => ({
-        ...product,
-        image: product.image || catalogProductsById.get(product.id)?.image || ''
-      })));
+      setProducts(productPayload.products || []);
       updateSellerOrders(orderPayload.orders || []);
       setError('');
       await loadSellerMessages();
@@ -233,6 +231,15 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
     setImagePreview(previewUrl);
     return () => URL.revokeObjectURL(previewUrl);
   }, [imageFile]);
+
+  useEffect(() => {
+    if (!reviewsProduct) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setReviewsProduct(null);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [reviewsProduct]);
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -690,7 +697,12 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                             </div>
                             <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-semibold ${product.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-600'}`}>{product.status}</span>
                           </div>
-                          <div className="mt-4 flex items-center justify-between border-t border-gray-100 pt-3">
+                          <div className="mt-3">
+                            {product.reviewCount > 0
+                              ? <RatingSummary rating={product.rating} reviewCount={product.reviewCount} onOpen={() => setReviewsProduct(product)} />
+                              : <p className="text-xs text-gray-500">No reviews yet</p>}
+                          </div>
+                          <div className="mt-3 flex items-center justify-between border-t border-gray-100 pt-3">
                             <span className="text-sm font-bold text-gray-900">{formatPeso(product.price)}</span>
                             <span className="text-xs text-gray-500">{product.stock} in stock</span>
                           </div>
@@ -904,6 +916,11 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
           )}
         </main>
       </div>
+      {reviewsProduct && (
+        <Modal title={`Reviews of ${reviewsProduct.name}`} icon="fa-star" onClose={() => setReviewsProduct(null)} size="max-w-md">
+          <ProductReviews productId={reviewsProduct.id} />
+        </Modal>
+      )}
     </div>
   );
 }

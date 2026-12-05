@@ -2,46 +2,29 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { db, initializeDatabase } from './database.js';
+import { findProvince, listBarangayNames } from './locations.js';
 import { assignUnownedRegionalProducts } from './regional-products.js';
+import { addSampleReviews } from './sample-reviews.js';
 
 const SHIPPING_FEE = Number.parseInt(process.env.DEFAULT_SHIPPING_FEE || '120', 10);
-const regionLoginNames = {
-  NCR: 'ncr',
-  CAR: 'car',
-  'Region I': 'region1',
-  'Region II': 'region2',
-  'Region III': 'region3',
-  'Region IV-A': 'region4a',
-  'Region IV-B': 'region4b',
-  'Region V': 'region5',
-  'Region VI': 'region6',
-  'Region VII': 'region7',
-  'Region VIII': 'region8',
-  'Region IX': 'region9',
-  'Region X': 'region10',
-  'Region XI': 'region11',
-  'Region XII': 'region12',
-  'Region XIII': 'region13',
-  BARMM: 'barmm'
-};
-const regions = [
-  { region: 'NCR', island: 'Luzon', province: 'Metro Manila', city: 'Manila' },
-  { region: 'CAR', island: 'Luzon', province: 'Benguet', city: 'Baguio City' },
-  { region: 'Region I', island: 'Luzon', province: 'Pangasinan', city: 'Dagupan City' },
-  { region: 'Region II', island: 'Luzon', province: 'Cagayan', city: 'Tuguegarao City' },
-  { region: 'Region III', island: 'Luzon', province: 'Pampanga', city: 'Angeles City' },
-  { region: 'Region IV-A', island: 'Luzon', province: 'Batangas', city: 'Batangas City' },
-  { region: 'Region IV-B', island: 'Luzon', province: 'Palawan', city: 'Puerto Princesa City' },
-  { region: 'Region V', island: 'Luzon', province: 'Albay', city: 'Legazpi City' },
-  { region: 'Region VI', island: 'Visayas', province: 'Iloilo', city: 'Iloilo City' },
-  { region: 'Region VII', island: 'Visayas', province: 'Cebu', city: 'Cebu City' },
-  { region: 'Region VIII', island: 'Visayas', province: 'Leyte', city: 'Tacloban City' },
-  { region: 'Region IX', island: 'Mindanao', province: 'Zamboanga del Sur', city: 'Pagadian City' },
-  { region: 'Region X', island: 'Mindanao', province: 'Misamis Oriental', city: 'Cagayan de Oro City' },
-  { region: 'Region XI', island: 'Mindanao', province: 'Davao del Sur', city: 'Digos City' },
-  { region: 'Region XII', island: 'Mindanao', province: 'South Cotabato', city: 'Koronadal City' },
-  { region: 'Region XIII', island: 'Mindanao', province: 'Agusan del Norte', city: 'Butuan City' },
-  { region: 'BARMM', island: 'Mindanao', province: 'Maguindanao del Norte', city: 'Cotabato City' }
+const sellers = [
+  { loginName: 'ncr', province: 'Metro Manila', city: 'Manila' },
+  { loginName: 'car', province: 'Benguet', city: 'Baguio City' },
+  { loginName: 'region1', province: 'Pangasinan', city: 'Dagupan City' },
+  { loginName: 'region2', province: 'Cagayan', city: 'Tuguegarao City' },
+  { loginName: 'region3', province: 'Pampanga', city: 'Angeles City' },
+  { loginName: 'region4a', province: 'Batangas', city: 'Batangas City' },
+  { loginName: 'region4b', province: 'Palawan', city: 'Puerto Princesa City' },
+  { loginName: 'region5', province: 'Albay', city: 'Legazpi City' },
+  { loginName: 'region6', province: 'Iloilo', city: 'Iloilo City' },
+  { loginName: 'region7', province: 'Cebu', city: 'Cebu City' },
+  { loginName: 'region8', province: 'Leyte', city: 'Tacloban City' },
+  { loginName: 'region9', province: 'Zamboanga del Sur', city: 'Pagadian City' },
+  { loginName: 'region10', province: 'Misamis Oriental', city: 'Cagayan de Oro City' },
+  { loginName: 'region11', province: 'Davao del Sur', city: 'Digos City' },
+  { loginName: 'region12', province: 'South Cotabato', city: 'Koronadal City' },
+  { loginName: 'region13', province: 'Agusan del Norte', city: 'Butuan City' },
+  { loginName: 'barmm', province: 'Maguindanao del Norte', city: 'Cotabato City' }
 ];
 const customers = [
   'Customer One',
@@ -108,7 +91,7 @@ async function ensureUser(trx, { email, previousEmails = [], legacyNames = [], r
 async function hasPresentationRecords() {
   const order = await db('orders').where('id', 'like', 'demo-order-%').first();
   const seller = await db('users')
-    .whereIn('email', Object.values(regionLoginNames).map((loginName) => `${loginName}@gmail.com`))
+    .whereIn('email', sellers.map(({ loginName }) => `${loginName}@gmail.com`))
     .first();
   return Boolean(order && seller);
 }
@@ -116,27 +99,32 @@ async function hasPresentationRecords() {
 async function run() {
   await initializeDatabase();
   // Reseeding resets seeded passwords and seller details, so automatic runs only fill a gap.
-  if (process.argv.includes('--if-missing') && await hasPresentationRecords()) return;
+  if (process.argv.includes('--if-missing') && await hasPresentationRecords()) {
+    if (!(await db('reviews').where('id', 'like', 'demo-review-%').first())) await db.transaction(addSampleReviews);
+    return;
+  }
   const customerPasswordHash = await bcrypt.hash(CUSTOMER_PASSWORD, 12);
   const now = new Date();
   const endDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   const startDate = new Date(endDate);
   startDate.setUTCDate(startDate.getUTCDate() - 30);
   const todayKey = dateKey(endDate);
-  const seeded = { linkedProducts: 0, orders: 0 };
+  const seeded = { linkedProducts: 0, orders: 0, reviews: 0 };
 
   await db.transaction(async (trx) => {
     const sellerAccounts = [];
-    for (let index = 0; index < regions.length; index += 1) {
-      const location = regions[index];
-      const identifier = slug(location.region);
-      const loginName = regionLoginNames[location.region];
-      const storeName = `${location.region} Pasalubong House`;
+    for (let index = 0; index < sellers.length; index += 1) {
+      const { loginName, province, city } = sellers[index];
+      const { region } = await findProvince(trx, province);
+      const barangays = await listBarangayNames(trx, province, city);
+      const barangay = barangays.find((name) => /poblacion/i.test(name)) || barangays[0];
+      const identifier = slug(region);
+      const storeName = `${region} Pasalubong House`;
       const user = await ensureUser(trx, {
         email: `${loginName}@gmail.com`,
         previousEmails: [`${loginName}@example.test`, `seller.${identifier}@demo.test`],
         role: 'seller',
-        name: `Regional Seller - ${location.region}`,
+        name: `Regional Seller - ${region}`,
         phone: `0917${String(1000000 + index).padStart(7, '0')}`,
         passwordHash: await bcrypt.hash(loginName.length > 5 ? loginName : `${loginName}123`, 12)
       });
@@ -147,9 +135,9 @@ async function run() {
           user_id: user.id,
           store_name: storeName,
           business_name: storeName,
-          province: location.province,
-          city: location.city,
-          barangay: 'Poblacion',
+          province,
+          city,
+          barangay,
           status: 'approved',
           created_at: now.toISOString(),
           updated_at: now.toISOString()
@@ -160,9 +148,9 @@ async function run() {
           ...profile,
           store_name: storeName,
           business_name: storeName,
-          province: location.province,
-          city: location.city,
-          barangay: 'Poblacion',
+          province,
+          city,
+          barangay,
           status: 'approved',
           updated_at: now.toISOString()
         };
@@ -178,13 +166,14 @@ async function run() {
       }
 
       let product = await trx('products')
-        .where({ region: location.region, seller_user_id: user.id })
+        .whereIn('province', trx('provinces').where({ region_code: region }).select('name'))
+        .where({ seller_user_id: user.id })
         .whereNot('id', 'like', 'demo-product-%')
         .first();
-      const linkedProducts = await assignUnownedRegionalProducts(trx, location.region, user.id, storeName);
+      const linkedProducts = await assignUnownedRegionalProducts(trx, region, user.id, storeName);
       seeded.linkedProducts += linkedProducts.length;
       if (!product) product = linkedProducts[0];
-      if (!product) throw new Error(`No existing catalog product is available for ${location.region}.`);
+      if (!product) throw new Error(`No existing catalog product is available for ${region}.`);
       sellerAccounts.push({ user, profile, product });
     }
 
@@ -314,9 +303,10 @@ async function run() {
       }
     }
     await trx('products').where('id', 'like', 'demo-product-%').delete();
+    seeded.reviews = await addSampleReviews(trx);
   });
 
-  console.log(`Presentation records complete: ${regions.length} regional seller accounts, ${customers.length} customer accounts, ${seeded.linkedProducts} existing products linked to sellers, ${seeded.orders} new orders, 0 products added.`);
+  console.log(`Presentation records complete: ${sellers.length} regional seller accounts, ${customers.length} customer accounts, ${seeded.linkedProducts} existing products linked to sellers, ${seeded.orders} new orders, ${seeded.reviews} new sample reviews, 0 products added.`);
   console.log(`Date range: ${dateKey(startDate)} through ${dateKey(endDate)}. Regional seller password: region name (e.g. region8); customer password: ${CUSTOMER_PASSWORD}.`);
   console.log('Regional seller login IDs use region-style names at @gmail.com. No mailboxes or email delivery are configured.');
   console.log('These generated records are fictional; no payments or fulfillment are real.');

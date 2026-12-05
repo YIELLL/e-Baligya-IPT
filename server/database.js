@@ -2,6 +2,8 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import knexFactory from 'knex';
+import { initializeLocations } from './locations.js';
+import { upgradeDatabase } from './upgrade.js';
 
 const serverDirectory = path.dirname(fileURLToPath(import.meta.url));
 const projectDirectory = path.resolve(serverDirectory, '..');
@@ -134,8 +136,6 @@ export async function initializeDatabase() {
       table.string('id', 80).primary();
       table.string('name', 180).notNullable();
       table.string('maker', 160).notNullable().defaultTo('');
-      table.string('region', 100).notNullable();
-      table.string('island', 40).notNullable();
       table.string('province', 100).notNullable();
       table.string('city', 100).notNullable().defaultTo('');
       table.string('barangay', 100).notNullable().defaultTo('');
@@ -148,7 +148,7 @@ export async function initializeDatabase() {
       table.string('seller_user_id', 36).nullable().references('users.id').onDelete('SET NULL');
       table.string('created_at', 40).notNullable();
       table.string('updated_at', 40).notNullable();
-      table.index(['status', 'region']);
+      table.index(['status', 'province']);
       table.index(['seller_user_id']);
     });
   }
@@ -304,9 +304,30 @@ export async function initializeDatabase() {
     });
   }
 
+  if (!(await db.schema.hasTable('reviews'))) {
+    await db.schema.createTable('reviews', (table) => {
+      table.string('id', 120).primary();
+      table.string('product_id', 80).notNullable().references('products.id').onDelete('CASCADE');
+      table.string('customer_user_id', 36).notNullable().references('users.id').onDelete('CASCADE');
+      table.string('order_id', 36).notNullable().references('orders.id').onDelete('CASCADE');
+      table.integer('taste').notNullable();
+      table.integer('packaging').notNullable();
+      table.integer('freshness').notNullable();
+      table.text('comment').notNullable().defaultTo('');
+      table.string('created_at', 40).notNullable();
+      table.string('updated_at', 40).notNullable();
+      table.unique(['product_id', 'customer_user_id']);
+      table.index(['customer_user_id']);
+    });
+  }
+
+  await initializeLocations(db);
+
+  const catalog = JSON.parse(readFileSync(path.join(serverDirectory, 'catalog.json'), 'utf8'));
+  await upgradeDatabase(db, catalog);
+
   const productCount = Number((await db('products').count({ count: '*' }).first()).count);
   if (productCount === 0) {
-    const catalog = JSON.parse(readFileSync(path.join(serverDirectory, 'catalog.json'), 'utf8'));
     const now = new Date().toISOString();
     await db('products').insert(catalog.map((product) => ({
       ...product,

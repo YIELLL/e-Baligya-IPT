@@ -15,9 +15,10 @@ process.env.PRODUCT_IMAGES_DIR = productImagesPath;
 process.env.SESSION_SECRET = 'test-session-secret-that-is-long-enough';
 process.env.APP_ORIGIN = 'http://localhost:5173';
 
-const [{ db, initializeDatabase }, { default: app }] = await Promise.all([
+const [{ db, initializeDatabase }, { default: app }, { productsWithLocation }] = await Promise.all([
   import('../server/database.js'),
-  import('../server/app.js')
+  import('../server/app.js'),
+  import('../server/product-queries.js')
 ]);
 
 let server;
@@ -464,7 +465,7 @@ test('customers can place demo orders without a payment provider', async () => {
     storeName: 'Invalid Document Store',
     province: 'Leyte',
     city: 'Tacloban City',
-    barangay: 'Downtown'
+    barangay: 'Barangay 103'
   })) invalidDocuments.append(field, value);
   invalidDocuments.append('businessPermit', new Blob(['not a PDF'], { type: 'application/pdf' }), 'permit.pdf');
   invalidDocuments.append('governmentId', new Blob(['not a PDF'], { type: 'application/pdf' }), 'id.pdf');
@@ -481,7 +482,7 @@ test('customers can place demo orders without a payment provider', async () => {
     storeName: 'Test Pasalubong Store',
     province: 'Leyte',
     city: 'Tacloban City',
-    barangay: 'Downtown'
+    barangay: 'Barangay 103'
   })) sellerRegistrationBody.append(field, value);
   const permitContent = Buffer.from('%PDF-1.7\npermit test document');
   const idContent = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
@@ -497,7 +498,7 @@ test('customers can place demo orders without a payment provider', async () => {
   assert.equal(sellerRegistration.body.user.sellerRegion, 'Region VIII');
   assert.equal(sellerRegistration.body.user.sellerIsland, 'Visayas');
   assert.equal(sellerRegistration.body.user.sellerCity, 'Tacloban City');
-  assert.equal(sellerRegistration.body.user.sellerBarangay, 'Downtown');
+  assert.equal(sellerRegistration.body.user.sellerBarangay, 'Barangay 103');
   assert.equal('documents' in sellerRegistration.body.user, false);
 
   const productInput = {
@@ -538,7 +539,7 @@ test('customers can place demo orders without a payment provider', async () => {
   assert.equal(listedSeller.store_name, 'Test Pasalubong Store');
   assert.equal(listedSeller.province, 'Leyte');
   assert.equal(listedSeller.city, 'Tacloban City');
-  assert.equal(listedSeller.barangay, 'Downtown');
+  assert.equal(listedSeller.barangay, 'Barangay 103');
   assert.equal(listedSeller.region, 'Region VIII');
   assert.deepEqual(listedSeller.documents.sort(), ['businessPermit', 'governmentId']);
   const permitDownload = await fetch(
@@ -596,7 +597,7 @@ test('customers can place demo orders without a payment provider', async () => {
   assert.equal(productCreation.body.product.island, 'Visayas');
   assert.equal(productCreation.body.product.province, 'Leyte');
   assert.equal(productCreation.body.product.city, 'Tacloban City');
-  assert.equal(productCreation.body.product.barangay, 'Downtown');
+  assert.equal(productCreation.body.product.barangay, 'Barangay 103');
   assert.match(productCreation.body.product.image, /^\/api\/product-images\/[0-9a-f-]{36}\.png$/);
   const uploadedProductImage = await fetch(`${baseUrl}${productCreation.body.product.image}`);
   assert.equal(uploadedProductImage.status, 200);
@@ -607,7 +608,7 @@ test('customers can place demo orders without a payment provider', async () => {
   const publicSellerProducts = await request('/products');
   const publicSellerProduct = publicSellerProducts.body.products.find((product) => product.id === productCreation.body.product.id);
   assert.equal(publicSellerProduct.city, 'Tacloban City');
-  assert.equal(publicSellerProduct.barangay, 'Downtown');
+  assert.equal(publicSellerProduct.barangay, 'Barangay 103');
 
   const sellerProducts = await request('/seller/products', { cookie: sellerRegistration.cookie });
   const sellerCreatedProduct = sellerProducts.body.products.find((item) => item.id === productCreation.body.product.id);
@@ -637,7 +638,7 @@ test('customers can place demo orders without a payment provider', async () => {
     business_name: 'Second Test Store',
     province: 'Leyte',
     city: 'Tacloban City',
-    barangay: 'Downtown',
+    barangay: 'Barangay 103',
     status: 'approved',
     created_at: sellerCreatedAt,
     updated_at: sellerCreatedAt
@@ -871,8 +872,8 @@ test('customers can place demo orders without a payment provider', async () => {
   const adminInboxAfterSellerReply = await request('/admin/support/messages', { cookie: adminLogin.cookie });
   assert.ok(adminInboxAfterSellerReply.body.messages.some((message) => message.message === 'Thank you.'));
 
-  const linkedRegionalProduct = await db('products')
-    .where({ region: 'Region VIII', status: 'active', seller_user_id: sellerRegistration.body.user.id })
+  const linkedRegionalProduct = await productsWithLocation(db)
+    .where({ 'regions.code': 'Region VIII', 'products.status': 'active', 'products.seller_user_id': sellerRegistration.body.user.id })
     .first();
   assert.ok(linkedRegionalProduct);
   await db('products').where({ id: linkedRegionalProduct.id }).update({ seller_user_id: null });

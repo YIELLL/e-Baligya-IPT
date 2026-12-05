@@ -1,64 +1,18 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
-import { delicacies } from './products.js';
+import React, { lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from './api.js';
-import AboutPage from './AboutPage';
+import LocationFields from './LocationFields.jsx';
+import Modal from './Modal.jsx';
+import { ProductReviews, RatingSummary, ReviewForm } from './Reviews.jsx';
+import LazyView from './LazyView.jsx';
 import PhilippineSun from './PhilippineSun';
-import AdminDashboard from './AdminDashboard';
-import SellerDashboard from './SellerDashboard';
 import { groupMessageThreads } from './messageThreads.js';
 import { estimatedArrival, isSamePlaceName, placeSearchNames } from './orderUtils.js';
-import { PH_PROVINCES, PROVINCE_OPTIONS, isValidEmail, isValidPhilippinePhone, validateDeliveryAddress } from './addressUtils.js';
+import { isValidEmail, isValidPhilippinePhone, validateDeliveryAddress } from './addressUtils.js';
 
-const REGION_GROUPS = [
-  {
-    name: 'Luzon',
-    icon: 'fa-mountain',
-    regions: [
-      ['NCR', 'Metro Manila'],
-      ['CAR', 'Cordillera / Benguet'],
-      ['Region I', 'Ilocos Region'],
-      ['Region II', 'Cagayan Valley / Batanes'],
-      ['Region III', 'Central Luzon / Pampanga'],
-      ['Region IV-A', 'CALABARZON'],
-      ['Region IV-B', 'MIMAROPA'],
-      ['Region V', 'Bicol Region']
-    ]
-  },
-  {
-    name: 'Visayas',
-    icon: 'fa-water',
-    regions: [
-      ['Region VI', 'Western Visayas / Iloilo'],
-      ['Region VII', 'Central Visayas / Cebu'],
-      ['Region VIII', 'Eastern Visayas / Leyte']
-    ]
-  },
-  {
-    name: 'Mindanao',
-    icon: 'fa-leaf',
-    regions: [
-      ['Region IX', 'Zamboanga Peninsula'],
-      ['Region X', 'Northern Mindanao'],
-      ['Region XI', 'Davao Region'],
-      ['Region XII', 'SOCCSKSARGEN'],
-      ['Region XIII', 'Caraga'],
-      ['BARMM', 'Bangsamoro']
-    ]
-  }
-];
-
-const ISLANDS = ['ALL', 'Luzon', 'Visayas', 'Mindanao'];
 const FALLBACK_IMAGE = 'https://placehold.co/600x400/0b132b/fbbf24?text=E-Baligya+Pasalubong';
 const geocodeCache = new Map();
-const KNOWN_CITY_COORDINATES = {
-  'catubig|northern samar': [12.407868, 125.0544364],
-  'manila|metro manila': [14.6042, 120.9822],
-  'cebu city|cebu': [10.2934946, 123.9018183],
-  'davao city|davao del sur': [7.0648306, 125.6080623],
-  'quezon city|metro manila': [14.6510546, 121.0486254]
-};
+const NO_REGION_DATA = { regions: [], coordinates: [] };
+const NO_SELLER_LOCATION = { province: '', city: '', barangay: '' };
 const formatPeso = (amount, decimals = 0) =>
   `₱${Number(amount).toLocaleString('en-PH', {
     minimumFractionDigits: decimals,
@@ -124,29 +78,23 @@ const mapApiOrder = (order, customerEmail = '', customerName = '') => {
   };
 };
 
-const mapAdminProduct = (product) => {
-  const localProduct = delicacies.find((item) => item.id === product.id);
-  return {
-    ...localProduct,
-    ...product,
-    id: String(product.id),
-    maker: product.maker || localProduct?.maker || 'Independent MSME',
-    image: product.image || localProduct?.image || FALLBACK_IMAGE,
-    status: ({ active: 'Verified', pending: 'Pending', suspended: 'Unverified' })[product.status] || product.status
-  };
-};
+const AboutPage = lazy(() => import('./AboutPage.jsx'));
+const AdminDashboard = lazy(() => import('./AdminDashboard.jsx'));
+const SellerDashboard = lazy(() => import('./SellerDashboard.jsx'));
 
-const mapCatalogProduct = (product) => {
-  const localProduct = delicacies.find((item) => item.id === product.id);
-  return {
-    ...localProduct,
-    ...product,
-    maker: product.maker || localProduct?.maker || 'Independent MSME',
-    image: product.image || localProduct?.image || FALLBACK_IMAGE,
-    rating: localProduct?.rating || 0,
-    reviewCount: localProduct?.reviewCount || 0
-  };
-};
+const mapCatalogProduct = (product) => ({
+  ...product,
+  maker: product.maker || 'Independent MSME',
+  image: product.image || FALLBACK_IMAGE,
+  rating: product.rating || 0,
+  reviewCount: product.reviewCount || 0
+});
+
+const mapAdminProduct = (product) => ({
+  ...mapCatalogProduct(product),
+  id: String(product.id),
+  status: ({ active: 'Verified', pending: 'Pending', suspended: 'Unverified' })[product.status] || product.status
+});
 
 const mapAdminSeller = (seller, products) => ({
   id: seller.id,
@@ -174,164 +122,6 @@ const formatProductLocation = (product) => [
 
 const isOrderTrackable = (order) => order.status !== 'Cancelled' && ['demo', 'paid'].includes(order.paymentStatus);
 
-function Modal({ title, icon, onClose, children, size = 'max-w-xl', hideHeader = false }) {
-  return (
-    <div
-      className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-black/40 p-3 sm:p-5"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-label={title || 'Dialog'}
-        className={`relative my-auto flex max-h-[92vh] w-full ${size} flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-lg`}
-      >
-        {hideHeader && (
-          <button type="button" onClick={onClose} aria-label="Close dialog" className="absolute right-3 top-3 z-10 rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700">
-            <i className="fa-solid fa-xmark" aria-hidden="true"></i>
-          </button>
-        )}
-        {!hideHeader && (
-          <header className="flex items-center justify-between border-b border-gray-100 px-5 py-4">
-            <div className="flex items-center gap-2">
-              <i className={`fa-solid ${icon} text-gray-400`} aria-hidden="true"></i>
-              <h2 className="text-sm font-semibold text-gray-900">{title}</h2>
-            </div>
-            <button type="button" onClick={onClose} aria-label="Close dialog" className="rounded-md p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700">
-              <i className="fa-solid fa-xmark" aria-hidden="true"></i>
-            </button>
-          </header>
-        )}
-        <div className="overflow-y-auto p-5">{children}</div>
-      </section>
-    </div>
-  );
-}
-
-function DeliveryLocationFields({ address, onChange, compact = false }) {
-  const [provinces, setProvinces] = useState([]);
-  const [municipalities, setMunicipalities] = useState([]);
-  const [barangays, setBarangays] = useState([]);
-  const [loadingProvinces, setLoadingProvinces] = useState(true);
-  const [loadingMunicipalities, setLoadingMunicipalities] = useState(false);
-  const [loadingBarangays, setLoadingBarangays] = useState(false);
-  const [locationError, setLocationError] = useState('');
-  const labelClass = compact ? 'text-[10px] font-semibold text-gray-600' : 'text-xs font-medium text-gray-700';
-  const selectClass = compact
-    ? 'mt-1 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-xs font-normal'
-    : 'mt-1 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-gray-300 focus:outline-none';
-
-  useEffect(() => {
-    let cancelled = false;
-    apiRequest('/locations')
-      .then((payload) => {
-        if (!cancelled) setProvinces(payload.provinces || []);
-      })
-      .catch((error) => {
-        if (!cancelled) setLocationError(error.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingProvinces(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    setMunicipalities([]);
-    setBarangays([]);
-    if (!address.province) {
-      setLoadingMunicipalities(false);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    setLoadingMunicipalities(true);
-    setLocationError('');
-    apiRequest(`/locations?province=${encodeURIComponent(address.province)}`)
-      .then((payload) => {
-        if (!cancelled) setMunicipalities(payload.municipalities || []);
-      })
-      .catch((error) => {
-        if (!cancelled) setLocationError(error.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingMunicipalities(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [address.province]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setBarangays([]);
-    if (!address.province || !address.city) {
-      setLoadingBarangays(false);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    setLoadingBarangays(true);
-    setLocationError('');
-    apiRequest(`/locations?province=${encodeURIComponent(address.province)}&municipality=${encodeURIComponent(address.city)}`)
-      .then((payload) => {
-        if (!cancelled) setBarangays(payload.barangays || []);
-      })
-      .catch((error) => {
-        if (!cancelled) setLocationError(error.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingBarangays(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [address.province, address.city]);
-
-  return (
-    <>
-      <label className={labelClass}>Province
-        <select required value={address.province} disabled={loadingProvinces || provinces.length === 0} onChange={(event) => {
-          setLocationError('');
-          const province = event.target.value;
-          onChange((current) => ({ ...current, province, city: '', barangay: '' }));
-        }} className={selectClass}>
-          <option value="">{loadingProvinces ? 'Loading provinces...' : 'Select province'}</option>
-          {provinces.map((province) => <option key={province} value={province}>{province}</option>)}
-        </select>
-      </label>
-      <label className={labelClass}>City / Municipality
-        <select required value={address.city} disabled={!address.province || loadingMunicipalities || municipalities.length === 0} onChange={(event) => {
-          setLocationError('');
-          const city = event.target.value;
-          onChange((current) => ({ ...current, city, barangay: '' }));
-        }} className={selectClass}>
-          <option value="">{loadingMunicipalities ? 'Loading cities...' : 'Select city / municipality'}</option>
-          {municipalities.map((municipality) => <option key={municipality} value={municipality}>{municipality}</option>)}
-        </select>
-      </label>
-      <label className={labelClass}>Barangay
-        <select required value={address.barangay} disabled={!address.city || loadingBarangays || barangays.length === 0} onChange={(event) => {
-          setLocationError('');
-          const barangay = event.target.value;
-          onChange((current) => ({ ...current, barangay }));
-        }} className={selectClass}>
-          <option value="">{loadingBarangays ? 'Loading barangays...' : 'Select barangay'}</option>
-          {barangays.map((barangay) => <option key={barangay} value={barangay}>{barangay}</option>)}
-        </select>
-      </label>
-      {locationError && <p role="alert" className={`text-xs text-red-600 ${compact ? 'col-span-full' : 'sm:col-span-2'}`}>{locationError}</p>}
-    </>
-  );
-}
-
 const NO_ACTIVE_ORDER = {
   orderId: '',
   totalAmount: 0,
@@ -346,7 +136,10 @@ function App() {
   const [adminAuthenticated, setAdminAuthenticated] = useState(false);
   const [adminLoginError, setAdminLoginError] = useState('');
   const [registeredCustomers, setRegisteredCustomers] = useState([]);
-  const [catalogProducts, setCatalogProducts] = useState(delicacies);
+  const [catalogProducts, setCatalogProducts] = useState([]);
+  const [catalogStatus, setCatalogStatus] = useState('loading');
+  const [reloadAttempt, setReloadAttempt] = useState(0);
+  const [regionData, setRegionData] = useState(NO_REGION_DATA);
   const [apiError, setApiError] = useState('');
   const [shippingFeeRate, setShippingFeeRate] = useState(120);
   const [adminProducts, setAdminProducts] = useState([]);
@@ -408,17 +201,13 @@ function App() {
   const [authTab, setAuthTab] = useState('login');
   const [authRole, setAuthRole] = useState('customer');
   const [authLoginRole, setAuthLoginRole] = useState('customer');
-  const [sellerRegistrationProvince, setSellerRegistrationProvince] = useState('');
-  const [sellerRegistrationCity, setSellerRegistrationCity] = useState('');
+  const [sellerRegistrationLocation, setSellerRegistrationLocation] = useState(NO_SELLER_LOCATION);
   const [authError, setAuthError] = useState('');
   const [resetEmail, setResetEmail] = useState('');
   const [resetMessage, setResetMessage] = useState('');
   const [activeOrder, setActiveOrder] = useState(NO_ACTIVE_ORDER);
   const [marketplaceOrders, setMarketplaceOrders] = useState([]);
-  const [productStock, setProductStock] = useState(() => delicacies.reduce((stock, product) => {
-    stock[product.id] = product.stock ?? 20;
-    return stock;
-  }, {}));
+  const [productStock, setProductStock] = useState({});
   const [trackInputId, setTrackInputId] = useState('');
   const [trackingMapMessage, setTrackingMapMessage] = useState('Finding the regional hub and delivery area...');
   const [sellerContactReturn, setSellerContactReturn] = useState('');
@@ -429,7 +218,11 @@ function App() {
   const [paymentLoading, setPaymentLoading] = useState(false);
   const [paymentMethodPreference, setPaymentMethodPreference] = useState('cod');
   const [checkoutAddressError, setCheckoutAddressError] = useState('');
-  const [ratings, setRatings] = useState({ taste: 5, packaging: 5, freshness: 5 });
+  // null until the signed-in customer's own reviews have loaded.
+  const [myReviews, setMyReviews] = useState(null);
+  const [myReviewsError, setMyReviewsError] = useState('');
+  const [reviewTarget, setReviewTarget] = useState(null);
+  const [reviewsProduct, setReviewsProduct] = useState(null);
   const [checkoutAddress, setCheckoutAddress] = useState({
     name: 'Maria Clara Santos',
     phone: '+63 917 889 2341',
@@ -448,6 +241,7 @@ function App() {
   const productsSectionRef = useRef(null);
   const trackingMapRef = useRef(null);
   const trackingMapInstanceRef = useRef(null);
+  const [leaflet, setLeaflet] = useState(null);
   const toastTimers = useRef(new Set());
 
   const inventoryProducts = useMemo(() => catalogProducts.map((product) => ({
@@ -458,8 +252,8 @@ function App() {
   const filteredProducts = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     const filtered = inventoryProducts.filter((product) => {
-      const matchesRegion = region === 'ALL' || product.region.toLowerCase() === region.toLowerCase();
-      const matchesIsland = island === 'ALL' || product.island.toLowerCase() === island.toLowerCase();
+      const matchesRegion = region === 'ALL' || product.region === region;
+      const matchesIsland = island === 'ALL' || product.island === island;
       const searchableText = [product.name, product.maker, product.province, product.city, product.barangay, product.region, product.badge]
         .join(' ')
         .toLowerCase();
@@ -468,9 +262,25 @@ function App() {
 
     if (sortBy === 'price-low') return filtered.sort((a, b) => a.price - b.price);
     if (sortBy === 'price-high') return filtered.sort((a, b) => b.price - a.price);
-    if (sortBy === 'rating') return filtered.sort((a, b) => b.rating - a.rating);
+    if (sortBy === 'rating') {
+      // Unreviewed products score 0 and so come last.
+      return filtered.sort((a, b) => b.rating - a.rating || b.reviewCount - a.reviewCount || a.name.localeCompare(b.name));
+    }
     return filtered;
   }, [inventoryProducts, query, region, island, sortBy]);
+
+  const regions = regionData.regions;
+  const islandGroups = useMemo(
+    () => [...new Set(regions.map((item) => item.island))]
+      .map((name) => ({ name, regions: regions.filter((item) => item.island === name) })),
+    [regions]
+  );
+  const catalogById = useMemo(
+    () => new Map(catalogProducts.map((product) => [String(product.id), product])),
+    [catalogProducts]
+  );
+  // A saved basket can hold a photo address that no longer exists.
+  const photoFor = (item) => catalogById.get(String(item.id))?.image || item.image || FALLBACK_IMAGE;
 
   const customerSellerThreads = useMemo(
     () => groupMessageThreads(customerSellerMessages, 'customer'),
@@ -588,6 +398,7 @@ function App() {
     const products = apiProducts.map(mapCatalogProduct);
     setCatalogProducts(products);
     setProductStock(Object.fromEntries(products.map((product) => [product.id, product.stock])));
+    setCatalogStatus('ready');
   };
 
   const refreshCatalog = async () => {
@@ -597,16 +408,25 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
+    setCatalogStatus('loading');
+    Promise.all([apiRequest('/products'), apiRequest('/regions')])
+      .then(([productPayload, regionPayload]) => {
+        if (cancelled) return;
+        setRegionData(regionPayload);
+        showCatalog(productPayload.products);
+      })
+      .catch(() => {
+        if (!cancelled) setCatalogStatus('error');
+      });
+
     const loadStore = async () => {
       try {
-        const [productPayload, authPayload, storeConfig] = await Promise.all([
-          apiRequest('/products'),
+        const [authPayload, storeConfig] = await Promise.all([
           apiRequest('/auth/me'),
           apiRequest('/store-config')
         ]);
         if (cancelled) return;
         setShippingFeeRate(storeConfig.shippingFee);
-        showCatalog(productPayload.products);
 
         const serverUser = authPayload.user;
         if (!serverUser) {
@@ -639,7 +459,7 @@ function App() {
 
     loadStore();
     return () => { cancelled = true; };
-  }, []);
+  }, [reloadAttempt]);
 
   useEffect(() => {
     if (view !== 'shop' || !scrollToProducts) return;
@@ -665,6 +485,21 @@ function App() {
   }, [view, currentUser.email, currentUser.role]);
 
   useEffect(() => {
+    if (view !== 'orders' || currentUser.role !== 'customer') return undefined;
+    let active = true;
+    apiRequest('/reviews/mine')
+      .then(({ reviews }) => {
+        if (!active) return;
+        setMyReviews(reviews);
+        setMyReviewsError('');
+      })
+      .catch((error) => {
+        if (active) setMyReviewsError(error.message);
+      });
+    return () => { active = false; };
+  }, [view, currentUser.id, currentUser.role]);
+
+  useEffect(() => {
     if (!currentUser.isLoggedIn || currentUser.role !== 'customer') {
       setCustomerSellerMessages([]);
       setCustomerSupportMessages([]);
@@ -688,8 +523,23 @@ function App() {
   }, [currentUser.id, currentUser.isLoggedIn, currentUser.role]);
 
   useEffect(() => {
-    if (modal !== 'tracking' || !trackingMapRef.current) return;
+    if (modal !== 'tracking' || leaflet) return undefined;
+    let active = true;
+    setTrackingMapMessage('Loading the map...');
+    Promise.all([import('leaflet'), import('leaflet/dist/leaflet.css')])
+      .then(([library]) => {
+        if (active) setLeaflet(library.default);
+      })
+      .catch(() => {
+        if (active) setTrackingMapMessage('The map could not load. Check your internet connection, then reload the page.');
+      });
+    return () => { active = false; };
+  }, [modal, leaflet]);
 
+  useEffect(() => {
+    if (modal !== 'tracking' || !leaflet || !trackingMapRef.current) return;
+
+    const L = leaflet;
     let cancelled = false;
     let tileLoadFailed = false;
     const requestControllers = new Set();
@@ -742,8 +592,16 @@ function App() {
 
     setTrackingMapMessage('Finding the regional hub and delivery area...');
 
+    const hubCity = (province) => regionData.regions
+      .flatMap((item) => item.provinces)
+      .find((item) => item.name === province)?.hubCity;
+    const savedCoordinates = (city, province) => {
+      const entry = regionData.coordinates.find((item) => item.city === city && item.province === province);
+      return entry ? [entry.latitude, entry.longitude] : null;
+    };
+
     const geocodeArea = async (city, province) => {
-      const lookupCity = city || PH_PROVINCES[province]?.[0];
+      const lookupCity = city || hubCity(province);
       if (!lookupCity || !province) return null;
       const cacheKey = `${lookupCity}|${province}`.toLowerCase();
       if (geocodeCache.has(cacheKey)) return geocodeCache.get(cacheKey);
@@ -791,8 +649,7 @@ function App() {
     const initializeMap = async () => {
       const destinationCity = activeOrder.deliveryAddress?.city;
       const destinationProvince = activeOrder.deliveryAddress?.province;
-      const fallbackKey = `${destinationCity || ''}|${destinationProvince || ''}`.toLowerCase();
-      let destination = KNOWN_CITY_COORDINATES[fallbackKey] || null;
+      let destination = savedCoordinates(destinationCity, destinationProvince);
       let origin = null;
 
       if (destination) {
@@ -819,8 +676,7 @@ function App() {
       }
 
       if (originProvince) {
-        const originCity = PH_PROVINCES[originProvince]?.[0];
-        origin = KNOWN_CITY_COORDINATES[`${originCity || ''}|${originProvince}`.toLowerCase()] || null;
+        origin = savedCoordinates(hubCity(originProvince), originProvince);
         try {
           if (!origin) origin = await geocodeArea('', originProvince);
         } catch {
@@ -873,7 +729,7 @@ function App() {
         trackingMapInstanceRef.current = null;
       }
     };
-  }, [modal, activeOrder.orderId, activeOrder.deliveryAddress?.city, activeOrder.deliveryAddress?.province, originProvince]);
+  }, [modal, activeOrder.orderId, activeOrder.deliveryAddress?.city, activeOrder.deliveryAddress?.province, originProvince, regionData, leaflet]);
 
   const notify = (message, type = 'info') => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -1340,6 +1196,7 @@ function App() {
       notify(`Order placed successfully! Order ${order.orderNumber} is awaiting processing. ${PAYMENT_METHOD_LABELS[paymentMethodPreference]} selected.`, 'success');
     } catch (error) {
       setCheckoutAddressError(error.message);
+      notify(error.message, 'error');
     } finally {
       setPaymentLoading(false);
     }
@@ -1398,9 +1255,7 @@ function App() {
           password,
           role: authRole,
           storeName: String(formData.get('storeName') || '').trim(),
-          province: String(formData.get('sellerProvince') || '').trim(),
-          city: String(formData.get('sellerCity') || '').trim(),
-          barangay: String(formData.get('sellerBarangay') || '').trim()
+          ...sellerRegistrationLocation
         };
         let registrationBody = registrationDetails;
         if (authRole === 'seller') {
@@ -1438,8 +1293,7 @@ function App() {
       setModal('');
       setAuthRole('customer');
       setAuthLoginRole('customer');
-      setSellerRegistrationProvince('');
-      setSellerRegistrationCity('');
+      setSellerRegistrationLocation(NO_SELLER_LOCATION);
       setAdminAuthenticated(false);
       if (user.role === 'seller') {
         setView('seller');
@@ -1497,6 +1351,9 @@ function App() {
     setMarketplaceOrders([]);
     setActiveOrder(NO_ACTIVE_ORDER);
     setTrackInputId('');
+    setMyReviews(null);
+    setMyReviewsError('');
+    setReviewTarget(null);
   };
 
   const logoutUser = async () => {
@@ -1527,10 +1384,25 @@ function App() {
     setResetMessage('Password reset is not configured yet. Contact the store administrator for help.');
   };
 
-  const submitReview = (event) => {
-    event.preventDefault();
+  const openReviewForm = (item) => {
+    setReviewTarget({ productId: String(item.id), name: item.name });
+    setModal('review');
+  };
+
+  const openProductReviews = (product) => {
+    setReviewsProduct({ id: String(product.id), name: product.name });
+    setModal('reviews');
+  };
+
+  const submitReview = async (values) => {
+    const { review } = await apiRequest(`/products/${encodeURIComponent(reviewTarget.productId)}/review`, {
+      method: 'PUT',
+      body: values
+    });
+    setMyReviews((items) => [...(items || []).filter((item) => item.productId !== review.productId), review]);
     setModal('');
-    notify('Thank you! Delicacy quality review sent to the MSME producer.', 'success');
+    notify('Thank you! Your review is now on the product.', 'success');
+    refreshCatalog().catch((error) => setApiError(error.message));
   };
 
   const submitSellerInquiry = async (event) => {
@@ -1732,117 +1604,115 @@ function App() {
 
   if (view === 'seller' && currentUser.role === 'seller') {
     return (
-      <SellerDashboard
-        user={currentUser}
-        onBrowse={() => setView('shop')}
-        onLogout={logoutSeller}
-        onProductCreated={(product) => {
-          setCatalogProducts((items) => [...items, {
-            ...product,
-            rating: 0,
-            reviewCount: 0,
-            image: product.image || FALLBACK_IMAGE
-          }]);
-          setProductStock((items) => ({ ...items, [product.id]: product.stock }));
-        }}
-      />
+      <LazyView>
+        <SellerDashboard
+          user={currentUser}
+          onBrowse={() => setView('shop')}
+          onLogout={logoutSeller}
+          onProductCreated={(product) => {
+            setCatalogProducts((items) => [...items, {
+              ...product,
+              rating: 0,
+              reviewCount: 0,
+              image: product.image || FALLBACK_IMAGE
+            }]);
+            setProductStock((items) => ({ ...items, [product.id]: product.stock }));
+          }}
+        />
+      </LazyView>
     );
   }
 
   if (view === 'admin' && adminAuthenticated) {
     return (
       <>
-        <AdminDashboard
-          products={adminProducts}
-          orders={marketplaceOrders}
-          customers={registeredCustomers}
-          sellers={adminSellers}
-          stats={adminStats}
-          supportMessages={adminSupportMessages}
-          apiError={apiError}
-          onRefresh={refreshAdminData}
-          onSupportMessageRead={async (messageId) => {
-            const { message } = await apiRequest(`/admin/support/messages/${encodeURIComponent(messageId)}/read`, {
-              method: 'PATCH'
-            });
-            setAdminSupportMessages((messages) => messages.map((item) =>
-              item.threadId === message.threadId ? { ...item, readAt: message.readAt } : item
-            ));
-          }}
-          onSupportMessageReply={async (threadId, text) => {
-            const { message } = await apiRequest(`/admin/support/messages/${encodeURIComponent(threadId)}/replies`, {
-              method: 'POST',
-              body: { message: text }
-            });
-            setAdminSupportMessages((messages) => [...messages, message]);
-          }}
-          onProductStockChange={async (productId, stock) => {
-            await apiRequest(`/admin/products/${encodeURIComponent(productId)}`, {
-              method: 'PATCH',
-              body: { stock }
-            });
-            setAdminProducts((items) => items.map((item) => item.id === productId ? { ...item, stock } : item));
-            setProductStock((items) => ({ ...items, [productId]: stock }));
-          }}
-          onProductStatusChange={async (productId, status) => {
-            const apiStatus = ({ Verified: 'active', Pending: 'pending', Unverified: 'suspended' })[status];
-            await apiRequest(`/admin/products/${encodeURIComponent(productId)}`, {
-              method: 'PATCH',
-              body: { status: apiStatus }
-            });
-            setAdminProducts((items) => items.map((item) => item.id === productId ? { ...item, status } : item));
-            await refreshCatalog();
-          }}
-          onSellerStatusChange={async (sellerId, status) => {
-            const apiStatus = ({ Verified: 'approved', Pending: 'pending', Unverified: 'rejected' })[status];
-            await apiRequest(`/admin/sellers/${encodeURIComponent(sellerId)}/status`, {
-              method: 'PATCH',
-              body: { status: apiStatus }
-            });
-            setAdminSellers((items) => items.map((seller) => seller.id === sellerId ? { ...seller, status } : seller));
-            // Approval can hand the seller unassigned products, which changes product counts and the catalog.
-            await Promise.all([refreshAdminData(), refreshCatalog()])
-              .catch((error) => setApiError(error.message));
-          }}
-          onSellerUpdate={async (sellerId, changes) => {
-            const { seller } = await apiRequest(`/admin/sellers/${encodeURIComponent(sellerId)}`, {
-              method: 'PATCH',
-              body: changes
-            });
-            const updatedSeller = mapAdminSeller(seller, adminProducts);
-            const sellerProductIds = new Set(
-              adminProducts.filter((product) => product.seller_user_id === sellerId).map((product) => product.id)
-            );
-            setAdminSellers((items) => items.map((item) => item.id === sellerId ? updatedSeller : item));
-            setAdminProducts((items) => items.map((product) => sellerProductIds.has(product.id)
-              ? { ...product, maker: seller.store_name, region: seller.region, island: seller.island, province: seller.province, city: seller.city, barangay: seller.barangay }
-              : product));
-            setCatalogProducts((items) => items.map((product) => sellerProductIds.has(product.id)
-              ? { ...product, maker: seller.store_name, region: seller.region, island: seller.island, province: seller.province, city: seller.city, barangay: seller.barangay }
-              : product));
-            return updatedSeller;
-          }}
-          onSellerPasswordReset={async (sellerId, password) => {
-            await apiRequest(`/admin/sellers/${encodeURIComponent(sellerId)}/password`, {
-              method: 'PATCH',
-              body: { password }
-            });
-          }}
-          onOrderStatusChange={async (orderId, status) => {
-            const order = marketplaceOrders.find((item) => item.id === orderId);
-            if (!order?.apiId) return;
-            await apiRequest(`/admin/orders/${encodeURIComponent(order.apiId)}/status`, {
-              method: 'PATCH',
-              body: { status: ORDER_STATUS_VALUES[status] }
-            });
-            setMarketplaceOrders((orders) =>
-              orders.map((item) => item.id === orderId ? { ...item, status } : item)
-            );
-          }}
-          onTrackOrder={openAdminOrderTracking}
-          onBackToShop={leaveAdminConsole}
-          onSignOut={logoutAdmin}
-        />
+        <LazyView>
+          <AdminDashboard
+            products={adminProducts}
+            orders={marketplaceOrders}
+            customers={registeredCustomers}
+            sellers={adminSellers}
+            stats={adminStats}
+            supportMessages={adminSupportMessages}
+            apiError={apiError}
+            onRefresh={refreshAdminData}
+            onSupportMessageRead={async (messageId) => {
+              const { message } = await apiRequest(`/admin/support/messages/${encodeURIComponent(messageId)}/read`, {
+                method: 'PATCH'
+              });
+              setAdminSupportMessages((messages) => messages.map((item) =>
+                item.threadId === message.threadId ? { ...item, readAt: message.readAt } : item
+              ));
+            }}
+            onSupportMessageReply={async (threadId, text) => {
+              const { message } = await apiRequest(`/admin/support/messages/${encodeURIComponent(threadId)}/replies`, {
+                method: 'POST',
+                body: { message: text }
+              });
+              setAdminSupportMessages((messages) => [...messages, message]);
+            }}
+            onProductStockChange={async (productId, stock) => {
+              await apiRequest(`/admin/products/${encodeURIComponent(productId)}`, {
+                method: 'PATCH',
+                body: { stock }
+              });
+              setAdminProducts((items) => items.map((item) => item.id === productId ? { ...item, stock } : item));
+              setProductStock((items) => ({ ...items, [productId]: stock }));
+            }}
+            onProductStatusChange={async (productId, status) => {
+              const apiStatus = ({ Verified: 'active', Pending: 'pending', Unverified: 'suspended' })[status];
+              await apiRequest(`/admin/products/${encodeURIComponent(productId)}`, {
+                method: 'PATCH',
+                body: { status: apiStatus }
+              });
+              setAdminProducts((items) => items.map((item) => item.id === productId ? { ...item, status } : item));
+              await refreshCatalog();
+            }}
+            onSellerStatusChange={async (sellerId, status) => {
+              const apiStatus = ({ Verified: 'approved', Pending: 'pending', Unverified: 'rejected' })[status];
+              await apiRequest(`/admin/sellers/${encodeURIComponent(sellerId)}/status`, {
+                method: 'PATCH',
+                body: { status: apiStatus }
+              });
+              setAdminSellers((items) => items.map((seller) => seller.id === sellerId ? { ...seller, status } : seller));
+              // Approval can hand the seller unassigned products, which changes product counts and the catalog.
+              await Promise.all([refreshAdminData(), refreshCatalog()])
+                .catch((error) => setApiError(error.message));
+            }}
+            onSellerUpdate={async (sellerId, changes) => {
+              const { seller } = await apiRequest(`/admin/sellers/${encodeURIComponent(sellerId)}`, {
+                method: 'PATCH',
+                body: changes
+              });
+              const updatedSeller = mapAdminSeller(seller, adminProducts);
+              setAdminSellers((items) => items.map((item) => item.id === sellerId ? updatedSeller : item));
+              // The edit can rename the maker or move the seller's products.
+              await Promise.all([refreshAdminData(), refreshCatalog()])
+                .catch((error) => setApiError(error.message));
+              return updatedSeller;
+            }}
+            onSellerPasswordReset={async (sellerId, password) => {
+              await apiRequest(`/admin/sellers/${encodeURIComponent(sellerId)}/password`, {
+                method: 'PATCH',
+                body: { password }
+              });
+            }}
+            onOrderStatusChange={async (orderId, status) => {
+              const order = marketplaceOrders.find((item) => item.id === orderId);
+              if (!order?.apiId) return;
+              await apiRequest(`/admin/orders/${encodeURIComponent(order.apiId)}/status`, {
+                method: 'PATCH',
+                body: { status: ORDER_STATUS_VALUES[status] }
+              });
+              setMarketplaceOrders((orders) =>
+                orders.map((item) => item.id === orderId ? { ...item, status } : item)
+              );
+            }}
+            onTrackOrder={openAdminOrderTracking}
+            onBackToShop={leaveAdminConsole}
+            onSignOut={logoutAdmin}
+          />
+        </LazyView>
         {modal === 'tracking' && (
           <Modal title="Track order" icon="fa-location-dot" onClose={() => setModal('')} size="max-w-5xl">
             <div className="space-y-4">
@@ -1936,9 +1806,9 @@ function App() {
 
           <div className="flex items-center gap-1.5 sm:gap-2">
             <div className="relative" ref={regionMenuRef}>
-              <button type="button" onClick={() => setRegionMenuOpen((open) => !open)} aria-label={`Filter by region: ${region === 'ALL' ? 'all 17 regions' : region}`} aria-expanded={regionMenuOpen} className="flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md border border-gray-700 bg-gray-950 px-3 py-2 text-sm font-medium text-gray-200 transition hover:border-gray-600 hover:bg-gray-900">
+              <button type="button" onClick={() => setRegionMenuOpen((open) => !open)} aria-label={`Filter by region: ${region === 'ALL' ? 'all regions' : region}`} aria-expanded={regionMenuOpen} className="flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md border border-gray-700 bg-gray-950 px-3 py-2 text-sm font-medium text-gray-200 transition hover:border-gray-600 hover:bg-gray-900">
                 <i className="fa-solid fa-map-location-dot text-gray-400" aria-hidden="true"></i>
-                <span className="hidden xl:inline">{region === 'ALL' ? '17 Regions' : region}</span>
+                <span className="hidden xl:inline">{region !== 'ALL' ? region : regions.length ? `${regions.length} Regions` : 'Regions'}</span>
                 <i className="fa-solid fa-chevron-down hidden text-xs text-gray-400 xl:inline" aria-hidden="true"></i>
               </button>
               {regionMenuOpen && (
@@ -1951,15 +1821,16 @@ function App() {
                     <button type="button" onClick={() => chooseRegion('ALL')} className="text-xs font-medium text-blue-700 hover:text-blue-800">Show all</button>
                   </div>
                   <div className="grid gap-4 sm:grid-cols-3">
-                    {REGION_GROUPS.map((group) => (
+                    {!regions.length && <p className="text-xs text-gray-500 sm:col-span-3">{catalogStatus === 'error' ? 'Regions could not be loaded.' : 'Loading regions...'}</p>}
+                    {islandGroups.map((group) => (
                       <section key={group.name}>
                         <h4 className="mb-2 border-b border-gray-100 pb-2 text-2xs font-bold uppercase tracking-wider text-gray-500">
                           {group.name} <span className="font-normal">({group.regions.length})</span>
                         </h4>
                         <div className="space-y-0.5">
-                          {group.regions.map(([code, description]) => (
+                          {group.regions.map(({ code, name }) => (
                             <button key={code} type="button" onClick={() => chooseRegion(code)} className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left transition ${region === code ? 'bg-blue-50 text-blue-700' : 'text-gray-700 hover:bg-gray-50'}`}>
-                              <span className="text-xs font-medium">{code}<span className="block text-2xs font-normal text-gray-400">{description}</span></span>
+                              <span className="text-xs font-medium">{code}<span className="block text-2xs font-normal text-gray-400">{name}</span></span>
                               <i className="fa-solid fa-chevron-right text-[9px] text-gray-300" aria-hidden="true"></i>
                             </button>
                           ))}
@@ -2017,9 +1888,10 @@ function App() {
                 <p className="mt-2 text-xs leading-relaxed text-gray-500">Seller accounts and historical order activity on this school-project site are generated for presentation; payments and deliveries are not active.</p>
                 <div className="mt-5 flex flex-wrap items-center gap-2">
                   <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-gray-400">Island group</span>
-                  {ISLANDS.map((name) => {
+                  {[{ name: 'ALL', regions }, ...islandGroups].map(({ name, regions: members }) => {
                     const active = island === name;
-                    const label = name === 'ALL' ? 'All 17 Regions' : `${name}${name === 'Luzon' ? ' (8)' : name === 'Visayas' ? ' (3)' : ' (6)'}`;
+                    const count = members.length;
+                    const label = name !== 'ALL' ? `${name} (${count})` : count ? `All ${count} Regions` : 'All Regions';
                     return (
                       <button key={name} type="button" onClick={() => chooseIsland(name)} className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${active ? 'bg-gray-900 text-white' : 'border border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:text-gray-900'}`}>
                         {label}
@@ -2036,7 +1908,7 @@ function App() {
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-lg font-semibold text-gray-900">{shelfTitle}</h2>
-              <span className="tabular rounded border border-gray-200 px-2 py-0.5 text-xs text-gray-500">{filteredProducts.length}</span>
+              {catalogStatus === 'ready' && <span className="tabular rounded border border-gray-200 px-2 py-0.5 text-xs text-gray-500">{filteredProducts.length}</span>}
             </div>
             <p className="mt-0.5 text-sm text-gray-500">{shelfSubtitle}</p>
           </div>
@@ -2052,13 +1924,27 @@ function App() {
           </div>
         </div>
 
-        {filteredProducts.length ? (
+        {catalogStatus === 'loading' ? (
+          <div role="status" className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+            <span className="sr-only">Loading delicacies...</span>
+            {Array.from({ length: 8 }, (_, index) => (
+              <div key={index} aria-hidden="true" className="h-80 rounded-lg border border-gray-200 bg-gray-100 motion-safe:animate-pulse"></div>
+            ))}
+          </div>
+        ) : catalogStatus === 'error' ? (
+          <div role="alert" className="my-8 rounded-lg border border-red-200 bg-white px-6 py-16 text-center">
+            <i className="fa-solid fa-triangle-exclamation mb-4 text-3xl text-red-400" aria-hidden="true"></i>
+            <h3 className="text-base font-semibold text-gray-800">Delicacies could not be loaded</h3>
+            <p className="mx-auto mt-1 max-w-sm text-sm text-gray-500">Check your connection and that the marketplace server is running.</p>
+            <button type="button" onClick={() => setReloadAttempt((attempt) => attempt + 1)} className="mt-4 min-h-11 rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800">Try again</button>
+          </div>
+        ) : filteredProducts.length ? (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
             {filteredProducts.map((product) => (
               <article key={product.id} className="group flex flex-col overflow-hidden rounded-lg border border-gray-200 bg-white transition-colors duration-200 hover:border-gray-300">
                 <div className="relative h-44 w-full overflow-hidden bg-gray-100">
                   <img src={product.image} alt={product.name} loading="lazy" onError={(event) => { event.currentTarget.src = FALLBACK_IMAGE; }} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" />
-                  <span className="absolute left-2 top-2 rounded bg-gray-900/75 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wide text-white">{product.region} · {product.island}</span>
+                  {product.region && <span className="absolute left-2 top-2 rounded bg-gray-900/75 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wide text-white">{product.region} · {product.island}</span>}
                 </div>
                 {/* Thin amber weave accent — a nod to banig / rattan crafts */}
                 <div className="h-[2px] bg-amber-100" />
@@ -2071,13 +1957,7 @@ function App() {
                         : <span className="ml-auto font-medium text-green-600">In stock</span>
                       }
                     </p>
-                    {product.reviewCount > 0 && (
-                      <p className="mb-1 flex items-center gap-1 text-xs text-amber-500">
-                        <i className="fa-solid fa-star text-[10px]" aria-hidden="true"></i>
-                        <span className="tabular font-semibold">{product.rating.toFixed(1)}</span>
-                        <span className="text-gray-400">({product.reviewCount})</span>
-                      </p>
-                    )}
+                    <RatingSummary rating={product.rating} reviewCount={product.reviewCount} onOpen={() => openProductReviews(product)} />
                     <h3 className="text-sm font-semibold leading-snug text-gray-900">{product.name}</h3>
                     <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-gray-500">{product.description}</p>
                   </div>
@@ -2254,6 +2134,8 @@ function App() {
             </button>
           </div>
 
+          {myReviewsError && <p role="alert" className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">Your ratings could not be loaded: {myReviewsError}</p>}
+
           {marketplaceOrders.filter((order) => order.customerEmail === currentUser.email || order.customer === currentUser.name).length ? (
             <div className="grid gap-4 md:grid-cols-2">
               {marketplaceOrders
@@ -2281,6 +2163,25 @@ function App() {
                       <i className={`fa-solid ${isOrderTrackable(order) ? 'fa-route' : 'fa-lock'} mr-2 text-gray-400`} aria-hidden="true"></i>
                       {isOrderTrackable(order) ? 'Track this order' : 'Tracking unavailable'}
                     </button>
+                    {order.status === 'Delivered' && order.products.some((item) => catalogById.has(String(item.id))) && (
+                      <div className="mt-4 border-t border-gray-100 pt-3">
+                        <h3 className="text-xs font-semibold text-gray-700">Rate your delicacies</h3>
+                        <ul className="mt-1">
+                          {order.products.filter((item) => catalogById.has(String(item.id))).map((item) => {
+                            const rated = myReviews?.some((review) => review.productId === String(item.id));
+                            const action = rated ? 'Edit rating' : 'Rate';
+                            return (
+                              <li key={item.id} className="flex items-center justify-between gap-3 py-1">
+                                <span className="min-w-0 truncate text-xs text-gray-600">{item.name}</span>
+                                <button type="button" onClick={() => openReviewForm(item)} disabled={!myReviews} aria-label={`${action}: ${item.name}`} className="min-h-11 shrink-0 rounded-md border border-gray-200 px-3 text-xs font-semibold text-gray-700 hover:border-gray-300 hover:bg-gray-50 disabled:cursor-wait disabled:text-gray-400">
+                                  <i className="fa-solid fa-star mr-1.5 text-amber-500" aria-hidden="true"></i>{action}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
                   </article>
                 ))}
             </div>
@@ -2294,13 +2195,15 @@ function App() {
           )}
         </main>
   ) : (
-        <AboutPage
-          onBackToShop={() => {
-            setView('shop');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          onOpenFlowchart={() => setModal('flowchart')}
-        />
+        <LazyView>
+          <AboutPage
+            onBackToShop={() => {
+              setView('shop');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onOpenFlowchart={() => setModal('flowchart')}
+          />
+        </LazyView>
       )}
 
       <footer className="mt-8 border-t border-gray-200 bg-white">
@@ -2355,7 +2258,7 @@ function App() {
                     aria-label={`Select ${item.name} for checkout`}
                     className="mt-5 h-4 w-4 shrink-0 accent-blue-700"
                   />
-                  <img src={item.image} alt="" className="h-14 w-14 rounded-md border border-gray-200 object-cover" />
+                  <img src={photoFor(item)} alt="" onError={(event) => { event.currentTarget.src = FALLBACK_IMAGE; }} className="h-14 w-14 rounded-md border border-gray-200 object-cover" />
                   <div className="min-w-0 flex-1">
                     <h3 className="truncate text-xs font-semibold text-gray-900">{item.name}</h3>
                     <p className="mt-0.5 text-2xs text-gray-400">{item.region} · {item.island}</p>
@@ -2376,7 +2279,7 @@ function App() {
             </div>
             {cart.length > 0 && (
               <div className="space-y-3 border-t border-gray-200 p-5">
-                <p className="text-xs text-gray-500">Shipping calculated at checkout based on delivery address.</p>
+                <p className="text-xs text-gray-500">A flat shipping fee of <span className="tabular">{formatPeso(shippingFeeRate)}</span> is added at checkout.</p>
                 <button type="button" onClick={openCheckout} className="flex w-full items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-800">
                   Checkout (<span className="tabular">{selectedItemCount}</span> selected) <i className="fa-solid fa-arrow-right text-xs" aria-hidden="true"></i>
                 </button>
@@ -2484,7 +2387,7 @@ function App() {
               <div className="space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-3">
                 {selectedCartItems.map((item) => (
                   <div key={item.id} className="flex items-center gap-3 rounded-md bg-white p-2.5">
-                    <img src={item.image} alt="" className="h-10 w-10 rounded-md border border-gray-200 object-cover" />
+                    <img src={photoFor(item)} alt="" onError={(event) => { event.currentTarget.src = FALLBACK_IMAGE; }} className="h-10 w-10 rounded-md border border-gray-200 object-cover" />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-xs font-semibold text-gray-800">{item.name}</p>
                       <p className="tabular text-2xs text-gray-400">Qty {item.quantity} · {formatPeso(item.price)} each</p>
@@ -2542,7 +2445,7 @@ function App() {
                   <label className="text-xs font-medium text-gray-700 sm:col-span-2">Street / Landmark
                     <input required autoComplete="street-address" aria-invalid={Boolean(checkoutAddressError && !checkoutAddress.address.trim())} value={checkoutAddress.address} onChange={(event) => { setCheckoutAddressError(''); setCheckoutAddress((address) => ({ ...address, address: event.target.value })); }} className="mt-1 w-full rounded-md border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-gray-300 focus:outline-none" />
                   </label>
-                  <DeliveryLocationFields address={checkoutAddress} onChange={(updater) => {
+                  <LocationFields address={checkoutAddress} onChange={(updater) => {
                     setCheckoutAddress(updater);
                     setCheckoutAddressError('');
                   }} />
@@ -2601,7 +2504,7 @@ function App() {
                 <span className="text-right font-medium text-gray-600">{formatDeliveryAddress(checkoutAddress)}</span>
               </div>
               <div className="tabular flex justify-between text-gray-600"><span>Subtotal</span><span>{formatPeso(subtotal, 2)}</span></div>
-              <div className="tabular mt-1 flex justify-between text-gray-600"><span>Estimated shipping</span><span>{formatPeso(shipping, 2)}</span></div>
+              <div className="tabular mt-1 flex justify-between text-gray-600"><span>Shipping (flat fee)</span><span>{formatPeso(shipping, 2)}</span></div>
               <div className="tabular mt-2 flex justify-between border-t border-gray-100 pt-2 font-semibold text-gray-900"><span>Total</span><span>{formatPeso(total, 2)}</span></div>
             </div>
             <div className="flex gap-3 border-t border-gray-100 pt-4">
@@ -2752,21 +2655,20 @@ function App() {
         </Modal>
       )}
 
-      {modal === 'review' && (
-        <Modal title="Rate & review pasalubong" icon="fa-star" onClose={() => setModal('')} size="max-w-md">
-          <form onSubmit={submitReview} className="space-y-5">
-            <p className="text-xs text-gray-500">Your feedback helps the local maker improve quality and freshness.</p>
-            {Object.entries({ taste: 'Taste', packaging: 'Packaging', freshness: 'Freshness' }).map(([metric, label]) => (
-              <fieldset key={metric}>
-                <legend className="text-xs font-semibold text-gray-700">{label} <span className="font-normal text-gray-400">· {ratings[metric]} / 5</span></legend>
-                <div className="mt-1 flex gap-1">
-                  {[1, 2, 3, 4, 5].map((score) => <button key={score} type="button" onClick={() => setRatings((current) => ({ ...current, [metric]: score }))} aria-label={`${score} stars for ${label}`} className={`text-xl ${score <= ratings[metric] ? 'text-amber-400' : 'text-gray-300'}`}><i className={`fa-${score <= ratings[metric] ? 'solid' : 'regular'} fa-star`} aria-hidden="true"></i></button>)}
-                </div>
-              </fieldset>
-            ))}
-            <label className="block text-xs font-semibold text-gray-700">Review (optional)<textarea rows="3" placeholder="Share your experience..." className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal focus:outline-none focus:ring-1 focus:ring-blue-100"></textarea></label>
-            <button type="submit" className="w-full rounded-md bg-blue-700 px-4 py-3 text-xs font-semibold text-white hover:bg-blue-800">Submit review</button>
-          </form>
+      {modal === 'review' && reviewTarget && (
+        <Modal title={`Rate ${reviewTarget.name}`} icon="fa-star" onClose={() => setModal('')} size="max-w-md">
+          <ReviewForm
+            key={reviewTarget.productId}
+            initial={myReviews?.find((review) => review.productId === reviewTarget.productId)}
+            onSubmit={submitReview}
+            onCancel={() => setModal('')}
+          />
+        </Modal>
+      )}
+
+      {modal === 'reviews' && reviewsProduct && (
+        <Modal title={`Reviews of ${reviewsProduct.name}`} icon="fa-star" onClose={() => setModal('')} size="max-w-md">
+          <ProductReviews productId={reviewsProduct.id} />
         </Modal>
       )}
 
@@ -2922,7 +2824,7 @@ function App() {
                             <label className="text-[10px] font-semibold text-gray-600 sm:col-span-2">Street / Landmark
                               <input required aria-invalid={Boolean(addressBookError)} value={addressDraft.address} onChange={(event) => { setAddressBookError(''); setAddressDraft((draft) => ({ ...draft, address: event.target.value })); }} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal" />
                             </label>
-                            <DeliveryLocationFields address={addressDraft} onChange={(updater) => {
+                            <LocationFields address={addressDraft} onChange={(updater) => {
                               setAddressDraft(updater);
                               setAddressBookError('');
                             }} compact />
@@ -3058,8 +2960,7 @@ function App() {
                     <label className="block text-xs font-semibold text-gray-700">Account type
                       <select value={authRole} onChange={(event) => {
                         setAuthRole(event.target.value);
-                        setSellerRegistrationProvince('');
-                        setSellerRegistrationCity('');
+                        setSellerRegistrationLocation(NO_SELLER_LOCATION);
                       }} className="mt-1.5 w-full rounded-md border border-gray-200 bg-white px-3 py-2.5 text-sm font-normal">
                         <option value="customer">Customer</option>
                         <option value="seller">MSME seller</option>
@@ -3081,26 +2982,12 @@ function App() {
                         <label className="block text-xs font-semibold text-gray-700">Store name
                           <input required name="storeName" minLength={2} maxLength={160} placeholder="Registered store or MSME name" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal" />
                         </label>
-                        <label className="block text-xs font-semibold text-gray-700">Business province
-                          <select required name="sellerProvince" value={sellerRegistrationProvince} onChange={(event) => {
-                            setSellerRegistrationProvince(event.target.value);
-                            setSellerRegistrationCity('');
-                          }} className="mt-1.5 w-full rounded-md border border-gray-200 bg-white px-3 py-2.5 text-sm font-normal">
-                            <option value="" disabled>Select province</option>
-                            {PROVINCE_OPTIONS.map((province) => <option key={province} value={province}>{province}</option>)}
-                          </select>
-                          <span className="mt-1 block text-[10px] font-normal text-gray-500">Your product region and island group will be assigned from this province.</span>
-                        </label>
-                        <label className="block text-xs font-semibold text-gray-700">City / municipality
-                          <select required name="sellerCity" value={sellerRegistrationCity} disabled={!sellerRegistrationProvince} onChange={(event) => setSellerRegistrationCity(event.target.value)} className="mt-1.5 w-full rounded-md border border-gray-200 bg-white px-3 py-2.5 text-sm font-normal disabled:bg-gray-100 disabled:text-gray-400">
-                            <option value="" disabled>Select city or municipality</option>
-                            {[...new Set(PH_PROVINCES[sellerRegistrationProvince] || [])].map((city) => <option key={city} value={city}>{city}</option>)}
-                          </select>
-                        </label>
-                        <label className="block text-xs font-semibold text-gray-700">Barangay
-                          <input required name="sellerBarangay" maxLength={100} placeholder="Enter your barangay" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal" />
-                          <span className="mt-1 block text-[10px] font-normal text-gray-500">Enter the barangay name as shown on your business documents.</span>
-                        </label>
+                        <LocationFields
+                          address={sellerRegistrationLocation}
+                          onChange={setSellerRegistrationLocation}
+                          labels={{ province: 'Business province', city: 'City / municipality', barangay: 'Barangay' }}
+                        />
+                        <p className="text-[10px] text-gray-500">Your product region and island group are assigned from the province.</p>
                         <div className="space-y-3 rounded-md border border-blue-100 bg-blue-50 p-3 sm:col-span-2">
                           <p className="text-xs font-semibold text-blue-900">Seller verification documents</p>
                           <p className="text-[10px] leading-relaxed text-blue-800">Upload a business permit and a government-issued ID (PDF, JPG, or PNG; up to 5 MB each). These are kept private and can only be reviewed by the administrator.</p>
@@ -3154,7 +3041,8 @@ function App() {
               ['Browse regional shelves', 'Filter by island group or region, search products, and compare prices and ratings.'],
               ['Check stock & basket', 'The backend validates the live product stock when checkout begins.'],
               ['Checkout', 'Orders save the selected COD, GCash, or Card preference and update stock; payments are not processed.'],
-              ['Seller shipping updates', 'Sellers update fulfillment through delivered, and customers can track their orders.']
+              ['Seller shipping updates', 'Sellers update fulfillment through delivered, and customers can track their orders.'],
+              ['Rate delivered orders', 'Customers score taste, packaging, and freshness. Scores and comments appear on the product and in the seller console.']
             ].map(([title, text], index) => <li key={title} className="flex gap-3 rounded-md border border-gray-200 p-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gray-900 text-xs font-semibold text-white">{index + 1}</span><div><h3 className="text-xs font-semibold text-gray-900">{title}</h3><p className="mt-0.5 text-xs text-gray-500">{text}</p></div></li>)}
           </ol>
         </Modal>

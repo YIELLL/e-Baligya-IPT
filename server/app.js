@@ -9,11 +9,14 @@ import session from 'express-session';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { db } from './database.js';
+import { findAddressLocationMismatch } from './address-check.js';
 import { assignUnownedRegionalProducts } from './regional-products.js';
+import { findProvince, isOfficialLocation, listBarangayNames, listCityNames, listProvinceNames, listRegionTree } from './locations.js';
+import { productsWithLocation } from './product-queries.js';
+import { customerReviews, productReviews, saveReview, withScores } from './reviews.js';
 
 const serverDirectory = path.dirname(fileURLToPath(import.meta.url));
 const projectDirectory = path.resolve(serverDirectory, '..');
-const locationCatalog = JSON.parse(await readFile(path.join(serverDirectory, 'philippine-locations.json'), 'utf8'));
 const sellerDocumentsDirectory = path.resolve(projectDirectory, process.env.SELLER_DOCUMENTS_DIR || '../e-baligya-private-data/seller-documents');
 const productImagesDirectory = path.resolve(projectDirectory, process.env.PRODUCT_IMAGES_DIR || '../e-baligya-private-data/product-images');
 const profileImagesDirectory = path.resolve(projectDirectory, process.env.PROFILE_IMAGES_DIR || '../e-baligya-private-data/profile-images');
@@ -22,27 +25,6 @@ const sessionSecret = process.env.SESSION_SECRET || (!isProduction ? randomUUID(
 const appOrigin = process.env.APP_ORIGIN || 'http://localhost:5173';
 const allowedOrderStatuses = new Set(['pending', 'processing', 'shipped', 'delivered', 'cancelled']);
 const sellerOrderStatusRanks = { pending: 0, processing: 1, shipped: 2, delivered: 3 };
-const sellerRegions = [
-  { region: 'NCR', island: 'Luzon', provinces: ['Metro Manila'] },
-  { region: 'CAR', island: 'Luzon', provinces: ['Abra', 'Apayao', 'Benguet', 'Ifugao', 'Kalinga', 'Mountain Province'] },
-  { region: 'Region I', island: 'Luzon', provinces: ['Ilocos Norte', 'Ilocos Sur', 'La Union', 'Pangasinan'] },
-  { region: 'Region II', island: 'Luzon', provinces: ['Batanes', 'Cagayan', 'Isabela', 'Nueva Vizcaya', 'Quirino'] },
-  { region: 'Region III', island: 'Luzon', provinces: ['Aurora', 'Bataan', 'Bulacan', 'Nueva Ecija', 'Pampanga', 'Tarlac', 'Zambales'] },
-  { region: 'Region IV-A', island: 'Luzon', provinces: ['Batangas', 'Cavite', 'Laguna', 'Quezon', 'Rizal'] },
-  { region: 'Region IV-B', island: 'Luzon', provinces: ['Marinduque', 'Occidental Mindoro', 'Oriental Mindoro', 'Palawan', 'Romblon'] },
-  { region: 'Region V', island: 'Luzon', provinces: ['Albay', 'Camarines Norte', 'Camarines Sur', 'Catanduanes', 'Masbate', 'Sorsogon'] },
-  { region: 'Region VI', island: 'Visayas', provinces: ['Aklan', 'Antique', 'Capiz', 'Guimaras', 'Iloilo', 'Negros Occidental'] },
-  { region: 'Region VII', island: 'Visayas', provinces: ['Bohol', 'Cebu', 'Negros Oriental', 'Siquijor'] },
-  { region: 'Region VIII', island: 'Visayas', provinces: ['Biliran', 'Eastern Samar', 'Leyte', 'Northern Samar', 'Samar', 'Southern Leyte'] },
-  { region: 'Region IX', island: 'Mindanao', provinces: ['Zamboanga del Norte', 'Zamboanga del Sur', 'Zamboanga Sibugay'] },
-  { region: 'Region X', island: 'Mindanao', provinces: ['Bukidnon', 'Camiguin', 'Lanao del Norte', 'Misamis Occidental', 'Misamis Oriental'] },
-  { region: 'Region XI', island: 'Mindanao', provinces: ['Davao de Oro', 'Davao del Norte', 'Davao del Sur', 'Davao Occidental', 'Davao Oriental'] },
-  { region: 'Region XII', island: 'Mindanao', provinces: ['Cotabato', 'Sarangani', 'South Cotabato', 'Sultan Kudarat'] },
-  { region: 'Region XIII', island: 'Mindanao', provinces: ['Agusan del Norte', 'Agusan del Sur', 'Dinagat Islands', 'Surigao del Norte', 'Surigao del Sur'] },
-  { region: 'BARMM', island: 'Mindanao', provinces: ['Basilan', 'Lanao del Sur', 'Maguindanao del Norte', 'Maguindanao del Sur', 'Sulu', 'Tawi-Tawi'] }
-];
-const sellerLocationForProvince = (province) =>
-  sellerRegions.find((region) => region.provinces.includes(province)) || null;
 const sellerDocumentFields = [
   { field: 'businessPermit', type: 'businessPermit' },
   { field: 'governmentId', type: 'governmentId' }
@@ -252,7 +234,7 @@ async function loadCurrentUser(req) {
   if (user.role === 'seller') {
     const seller = await db('seller_profiles').where({ user_id: user.id }).first();
     user.seller_status = seller?.status || 'pending';
-    const location = sellerLocationForProvince(seller?.province);
+    const location = await findProvince(db, seller?.province);
     user.seller_province = seller?.province || '';
     user.seller_region = location?.region || '';
     user.seller_island = location?.island || '';
@@ -285,19 +267,26 @@ function requireRole(...roles) {
   };
 }
 
-function validateAddress(address) {
-  if (!address || typeof address !== 'object') return false;
+async function deliveryAddressError(address) {
+  const incomplete = 'Enter a complete delivery address.';
+  if (!address || typeof address !== 'object') return incomplete;
   const requiredFieldsAreValid = ['name', 'phone', 'address', 'barangay', 'city', 'province'].every((field) =>
     typeof address[field] === 'string' && address[field].trim().length > 0 && address[field].length <= 240
   ) && address.barangay.length <= 100;
-  if (!requiredFieldsAreValid) return false;
+  if (!requiredFieldsAreValid || !(await isOfficialLocation(db, address))) return incomplete;
+  const [provinces, cities] = await Promise.all([
+    listProvinceNames(db),
+    db('cities').select({ name: 'name', province: 'province_name' })
+  ]);
+  return findAddressLocationMismatch(address, { provinces, cities });
+}
 
-  const province = locationCatalog.provinces.find((item) => item.name === address.province);
-  const municipality = province?.municipalities.find((item) => item.name === address.city);
-  const normalizeBarangay = (name) => String(name || '').trim().toLowerCase().replace(/\s+\(pob\.\)$/i, '');
-  return Boolean(municipality?.barangays.some((barangay) =>
-    barangay === address.barangay || normalizeBarangay(barangay) === normalizeBarangay(address.barangay)
-  ));
+async function savedAddressError(address) {
+  const error = await deliveryAddressError(address);
+  if (error) return error;
+  return address.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address.email)
+    ? 'Enter a valid email address for this delivery contact.'
+    : '';
 }
 
 function isValidPhone(phone) {
@@ -369,24 +358,24 @@ function aggregateSellerOrderStatus(statuses, fallbackStatus) {
 
 app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
 
-app.get('/api/locations', (req, res) => {
+app.get('/api/locations', async (req, res) => {
   const provinceName = String(req.query.province || '').trim();
   const municipalityName = String(req.query.municipality || '').trim();
   if (!provinceName) {
     if (municipalityName) return res.status(400).json({ error: 'Select a valid province first.' });
-    return res.json({ provinces: locationCatalog.provinces.map((province) => province.name) });
+    return res.json({ provinces: await listProvinceNames(db) });
   }
 
-  const province = locationCatalog.provinces.find((item) => item.name === provinceName);
-  if (!province) return res.status(400).json({ error: 'Select a valid province.' });
-  if (!municipalityName) {
-    return res.json({ municipalities: province.municipalities.map((municipality) => municipality.name) });
-  }
+  const municipalities = await listCityNames(db, provinceName);
+  if (!municipalities) return res.status(400).json({ error: 'Select a valid province.' });
+  if (!municipalityName) return res.json({ municipalities });
 
-  const municipality = province.municipalities.find((item) => item.name === municipalityName);
-  if (!municipality) return res.status(400).json({ error: 'Select a valid city or municipality.' });
-  res.json({ barangays: municipality.barangays });
+  const barangays = await listBarangayNames(db, provinceName, municipalityName);
+  if (!barangays) return res.status(400).json({ error: 'Select a valid city or municipality.' });
+  res.json({ barangays });
 });
+
+app.get('/api/regions', async (req, res) => res.json(await listRegionTree(db)));
 
 app.get('/api/store-config', (req, res) => {
   res.json({
@@ -395,8 +384,11 @@ app.get('/api/store-config', (req, res) => {
 });
 
 app.get('/api/products', async (req, res) => {
-  const products = await db('products').where({ status: 'active' }).orderBy('region').orderBy('name');
-  res.json({ products: products.map((product) => ({
+  const products = await productsWithLocation(db)
+    .where({ 'products.status': 'active' })
+    .orderBy('regions.code')
+    .orderBy('products.name');
+  res.json({ products: (await withScores(db, products)).map((product) => ({
     id: product.id,
     name: product.name,
     maker: product.maker,
@@ -409,8 +401,25 @@ app.get('/api/products', async (req, res) => {
     stock: product.stock,
     badge: product.badge,
     description: product.description,
-    image: product.image
+    image: product.image,
+    rating: product.rating,
+    reviewCount: product.reviewCount
   })) });
+});
+
+app.get('/api/products/:productId/reviews', async (req, res) => {
+  if (!(await db('products').where({ id: req.params.productId }).first('id'))) {
+    return res.status(404).json({ error: 'Product not found.' });
+  }
+  res.json(await productReviews(db, req.params.productId));
+});
+
+app.put('/api/products/:productId/review', requireUser, requireRole('customer'), async (req, res) => {
+  res.json({ review: await saveReview(db, req.user.id, req.params.productId, req.body) });
+});
+
+app.get('/api/reviews/mine', requireUser, requireRole('customer'), async (req, res) => {
+  res.json({ reviews: await customerReviews(db, req.user.id) });
 });
 
 app.post('/api/messages', requireUser, requireRole('customer'), async (req, res) => {
@@ -421,17 +430,18 @@ app.post('/api/messages', requireUser, requireRole('customer'), async (req, res)
     return res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
   }
 
-  const product = await db('products').where({ id: productId, status: 'active' }).first();
+  const product = await productsWithLocation(db)
+    .where({ 'products.id': productId, 'products.status': 'active' })
+    .first();
   if (!product) return res.status(404).json({ error: 'The product is unavailable.' });
   let sellerUserId = product.seller_user_id;
   if (!sellerUserId) {
-    const regionalSellers = await db('seller_profiles')
+    const regionalSeller = await db('seller_profiles')
       .join('users', 'seller_profiles.user_id', 'users.id')
-      .where({ 'seller_profiles.status': 'approved' })
-      .select('seller_profiles.user_id', 'seller_profiles.province', 'seller_profiles.store_name');
-    const regionalSeller = regionalSellers.find((seller) =>
-      sellerLocationForProvince(seller.province)?.region === product.region
-    );
+      .join('provinces', 'seller_profiles.province', 'provinces.name')
+      .where({ 'seller_profiles.status': 'approved', 'provinces.region_code': product.region })
+      .select('seller_profiles.user_id', 'seller_profiles.store_name')
+      .first();
     if (regionalSeller) {
       sellerUserId = regionalSeller.user_id;
       const claimed = await db('products')
@@ -746,10 +756,14 @@ app.post('/api/auth/register', registerLimiter, parseSellerRegistrationDocuments
     return res.status(400).json({ error: 'Enter a valid Philippine mobile number.' });
   }
   if (!['customer', 'seller'].includes(role)) return res.status(400).json({ error: 'Invalid account type.' });
+  const sellerLocation = role === 'seller' && sellerProvince.length <= 100
+    ? await findProvince(db, sellerProvince)
+    : null;
+  const sellerLocationIsOfficial = Boolean(sellerLocation)
+    && await isOfficialLocation(db, { province: sellerProvince, city: sellerCity, barangay: sellerBarangay });
   if (role === 'seller' && (
     typeof storeName !== 'string' || storeName.trim().length < 2 || storeName.length > 160
-    || !sellerProvince || sellerProvince.length > 100 || !sellerLocationForProvince(sellerProvince)
-    || !sellerCity || sellerCity.length > 100 || !sellerBarangay || sellerBarangay.length > 100
+    || !sellerLocationIsOfficial
   )) {
     return res.status(400).json({ error: 'Seller accounts need a store name, valid province, city or municipality, and barangay.' });
   }
@@ -839,11 +853,10 @@ app.post('/api/auth/register', registerLimiter, parseSellerRegistrationDocuments
   req.session.userId = id;
   const user = await db('users').where({ id }).first();
   if (role === 'seller') {
-    const location = sellerLocationForProvince(sellerProvince);
     user.seller_status = 'pending';
     user.seller_province = sellerProvince;
-    user.seller_region = location.region;
-    user.seller_island = location.island;
+    user.seller_region = sellerLocation.region;
+    user.seller_island = sellerLocation.island;
     user.seller_city = sellerCity;
     user.seller_barangay = sellerBarangay;
   }
@@ -946,9 +959,8 @@ app.get('/api/addresses', requireUser, requireRole('customer'), async (req, res)
 
 app.post('/api/addresses', requireUser, requireRole('customer'), async (req, res) => {
   const address = req.body || {};
-  if (!validateAddress(address) || (address.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address.email))) {
-    return res.status(400).json({ error: 'Enter a complete, valid delivery address.' });
-  }
+  const addressError = await savedAddressError(address);
+  if (addressError) return res.status(400).json({ error: addressError });
   const existing = await db('customer_addresses').where({ customer_user_id: req.user.id }).count({ count: '*' }).first();
   const id = randomUUID();
   const now = new Date().toISOString();
@@ -976,9 +988,8 @@ app.post('/api/addresses', requireUser, requireRole('customer'), async (req, res
 
 app.patch('/api/addresses/:addressId', requireUser, requireRole('customer'), async (req, res) => {
   const address = req.body || {};
-  if (!validateAddress(address) || (address.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address.email))) {
-    return res.status(400).json({ error: 'Enter a complete, valid delivery address.' });
-  }
+  const addressError = await savedAddressError(address);
+  if (addressError) return res.status(400).json({ error: addressError });
   const existing = await db('customer_addresses').where({
     id: req.params.addressId,
     customer_user_id: req.user.id
@@ -1083,9 +1094,8 @@ app.post('/api/orders/checkout', requireUser, requireRole('customer'), async (re
   if (!['cod', 'gcash', 'card'].includes(paymentMethod)) {
     return res.status(400).json({ error: 'Choose Cash on Delivery, GCash, or Card.' });
   }
-  if (!validateAddress(deliveryAddress)) {
-    return res.status(400).json({ error: 'Enter a complete delivery address.' });
-  }
+  const addressError = await deliveryAddressError(deliveryAddress);
+  if (addressError) return res.status(400).json({ error: addressError });
 
   const normalizedItems = new Map();
   for (const item of items) {
@@ -1185,7 +1195,7 @@ app.post('/api/seller/products', requireUser, requireRole('seller'), parseSeller
   } = req.body || {};
   const price = Number(rawPrice);
   const stock = Number(rawStock);
-  const sellerLocation = sellerLocationForProvince(seller.province);
+  const sellerLocation = await findProvince(db, seller.province);
   if (!sellerLocation) {
     return res.status(400).json({ error: 'Your seller account has an unsupported province. Contact the administrator.' });
   }
@@ -1208,8 +1218,6 @@ app.post('/api/seller/products', requireUser, requireRole('seller'), parseSeller
     id: `seller-${randomUUID()}`,
     name: name.trim().slice(0, 180),
     maker: seller.store_name,
-    region: sellerLocation.region,
-    island: sellerLocation.island,
     province: seller.province,
     city: seller.city,
     barangay: seller.barangay,
@@ -1241,12 +1249,14 @@ app.post('/api/seller/products', requireUser, requireRole('seller'), parseSeller
     }
     throw error;
   }
-  res.status(201).json({ product });
+  res.status(201).json({ product: { ...product, region: sellerLocation.region, island: sellerLocation.island } });
 });
 
 app.get('/api/seller/products', requireUser, requireRole('seller'), async (req, res) => {
-  const products = await db('products').where({ seller_user_id: req.user.id }).orderBy('created_at', 'desc');
-  res.json({ products });
+  const products = await productsWithLocation(db)
+    .where({ 'products.seller_user_id': req.user.id })
+    .orderBy('products.created_at', 'desc');
+  res.json({ products: await withScores(db, products) });
 });
 
 app.get('/api/seller/orders', requireUser, requireRole('seller'), async (req, res) => {
@@ -1542,6 +1552,8 @@ app.patch('/api/admin/orders/:orderId/status', requireUser, requireRole('admin')
 app.get('/api/admin/sellers', requireUser, requireRole('admin'), async (req, res) => {
   const sellers = await db('seller_profiles')
     .join('users', 'seller_profiles.user_id', 'users.id')
+    .leftJoin('provinces', 'seller_profiles.province', 'provinces.name')
+    .leftJoin('regions', 'provinces.region_code', 'regions.code')
     .select(
       'users.id',
       'users.email',
@@ -1552,7 +1564,8 @@ app.get('/api/admin/sellers', requireUser, requireRole('admin'), async (req, res
       'seller_profiles.province',
       'seller_profiles.city',
       'seller_profiles.barangay',
-      'seller_profiles.status'
+      'seller_profiles.status',
+      { region: 'regions.code', island: 'regions.island' }
     )
     .orderBy('seller_profiles.created_at', 'desc');
   const documents = sellers.length
@@ -1568,8 +1581,8 @@ app.get('/api/admin/sellers', requireUser, requireRole('admin'), async (req, res
   res.json({
     sellers: sellers.map((seller) => ({
       ...seller,
-      region: sellerLocationForProvince(seller.province)?.region || '',
-      island: sellerLocationForProvince(seller.province)?.island || '',
+      region: seller.region || '',
+      island: seller.island || '',
       documents: documentTypesBySeller.get(seller.id) || []
     }))
   });
@@ -1637,7 +1650,6 @@ app.patch('/api/admin/sellers/:sellerId', requireUser, requireRole('admin'), asy
   const normalizedProvince = typeof province === 'string' ? province.trim() : '';
   const normalizedCity = typeof city === 'string' ? city.trim() : '';
   const normalizedBarangay = typeof barangay === 'string' ? barangay.trim() : '';
-  const sellerLocation = sellerLocationForProvince(normalizedProvince);
 
   if (normalizedName.length < 2 || normalizedName.length > 160) {
     return res.status(400).json({ error: 'Seller name must be between 2 and 160 characters.' });
@@ -1651,19 +1663,20 @@ app.patch('/api/admin/sellers/:sellerId', requireUser, requireRole('admin'), asy
   if (normalizedStoreName.length < 2 || normalizedStoreName.length > 160) {
     return res.status(400).json({ error: 'Store name must be between 2 and 160 characters.' });
   }
-  if (!sellerLocation) return res.status(400).json({ error: 'Choose a valid business province.' });
-  if (!normalizedCity || normalizedCity.length > 100) {
-    return res.status(400).json({ error: 'Enter a city or municipality up to 100 characters.' });
-  }
-  if (!normalizedBarangay || normalizedBarangay.length > 100) {
-    return res.status(400).json({ error: 'Enter a barangay up to 100 characters.' });
-  }
 
   let updatedSeller;
   try {
     await db.transaction(async (trx) => {
       const profile = await trx('seller_profiles').where({ user_id: req.params.sellerId }).first();
       if (!profile) throw Object.assign(new Error('Seller account not found.'), { status: 404 });
+
+      // A saved location that predates the official list may be kept, but not introduced.
+      const location = { province: normalizedProvince, city: normalizedCity, barangay: normalizedBarangay };
+      const moved = Object.entries(location).some(([field, value]) => value !== profile[field]);
+      if (moved && !(await isOfficialLocation(trx, location))) {
+        throw Object.assign(new Error('Choose a valid business province, city or municipality, and barangay.'), { status: 400 });
+      }
+      const sellerLocation = await findProvince(trx, normalizedProvince);
 
       const updatedAt = new Date().toISOString();
       const account = await trx('users').where({ id: req.params.sellerId }).first();
@@ -1688,11 +1701,7 @@ app.patch('/api/admin/sellers/:sellerId', requireUser, requireRole('admin'), asy
       });
       await trx('products').where({ seller_user_id: req.params.sellerId }).update({
         maker: normalizedStoreName,
-        region: sellerLocation.region,
-        island: sellerLocation.island,
-        province: normalizedProvince,
-        city: normalizedCity,
-        barangay: normalizedBarangay,
+        ...(moved ? location : {}),
         updated_at: updatedAt
       });
 
@@ -1711,8 +1720,8 @@ app.patch('/api/admin/sellers/:sellerId', requireUser, requireRole('admin'), asy
         province: sellerProfile.province,
         city: sellerProfile.city,
         barangay: sellerProfile.barangay,
-        region: sellerLocation.region,
-        island: sellerLocation.island,
+        region: sellerLocation?.region || '',
+        island: sellerLocation?.island || '',
         status: sellerProfile.status,
         documents: documents.map((document) => document.document_type)
       };
@@ -1740,7 +1749,7 @@ app.patch('/api/admin/sellers/:sellerId/status', requireUser, requireRole('admin
         updated_at: updatedAt
       });
       if (status === 'approved') {
-        const location = sellerLocationForProvince(sellerProfile.province);
+        const location = await findProvince(trx, sellerProfile.province);
         if (location) await assignUnownedRegionalProducts(trx, location.region, req.params.sellerId, sellerProfile.store_name);
       }
     });
@@ -1752,7 +1761,7 @@ app.patch('/api/admin/sellers/:sellerId/status', requireUser, requireRole('admin
 });
 
 app.get('/api/admin/products', requireUser, requireRole('admin'), async (req, res) => {
-  const products = await db('products').orderBy('created_at', 'desc');
+  const products = await productsWithLocation(db).orderBy('products.created_at', 'desc');
   res.json({ products });
 });
 

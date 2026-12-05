@@ -76,7 +76,7 @@ async function createSeller(email, province, status) {
     business_name: 'Regression Store',
     province,
     city: 'Tacloban City',
-    barangay: 'Downtown',
+    barangay: 'Barangay 103',
     status,
     created_at: now,
     updated_at: now
@@ -151,6 +151,83 @@ test('an admin rename updates the first and last name the seller sees', async ()
   const seller = await login('regression-rename@example.test');
   assert.equal(seller.body.user.firstName, 'Maria');
   assert.equal(seller.body.user.lastName, 'Dela Cruz');
+});
+
+test('seller registration rejects a barangay that is not official', async () => {
+  const body = new FormData();
+  for (const [field, value] of Object.entries({
+    name: 'Regression Applicant',
+    email: 'regression-applicant@example.test',
+    phone: '09171234567',
+    password,
+    role: 'seller',
+    storeName: 'Applicant Store',
+    province: 'Leyte',
+    city: 'Tacloban City',
+    barangay: 'Not a barangay'
+  })) body.append(field, value);
+  body.append('businessPermit', new Blob(['%PDF-1.7 permit']), 'permit.pdf');
+  body.append('governmentId', new Blob(['%PDF-1.7 identification']), 'id.pdf');
+  const response = await fetch(`${baseUrl}/api/auth/register`, { method: 'POST', body });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /barangay/);
+});
+
+const sellerDetails = (email, overrides) => ({
+  name: 'Before Edit',
+  email,
+  phone: '09171234567',
+  storeName: 'Renamed Store',
+  province: 'Leyte',
+  city: 'Tacloban City',
+  barangay: 'Poblacion',
+  ...overrides
+});
+
+test('an admin edit that keeps the location accepts a saved value that is not listed', async () => {
+  const email = 'regression-unlisted@example.test';
+  const sellerId = await createSeller(email, 'Leyte', 'approved');
+  await db('seller_profiles').where({ user_id: sellerId }).update({ barangay: 'Poblacion' });
+  const product = await db('products').where({ id: 'region-viii-3' }).first();
+  await db('products').where({ id: product.id }).update({ seller_user_id: sellerId });
+
+  const update = await request(`/admin/sellers/${sellerId}`, {
+    method: 'PATCH',
+    cookie: adminCookie,
+    body: sellerDetails(email)
+  });
+  assert.equal(update.response.status, 200);
+  const edited = await db('products').where({ id: product.id }).first();
+  assert.equal(edited.maker, 'Renamed Store');
+  assert.equal(edited.province, 'Samar');
+  assert.equal(edited.barangay, product.barangay);
+  await db('products').where({ id: product.id }).update({ seller_user_id: null, maker: product.maker });
+});
+
+test('an admin edit that changes the location needs an official one', async () => {
+  const email = 'regression-moved@example.test';
+  const sellerId = await createSeller(email, 'Leyte', 'approved');
+  const update = await request(`/admin/sellers/${sellerId}`, {
+    method: 'PATCH',
+    cookie: adminCookie,
+    body: sellerDetails(email, { city: 'Nowhere City' })
+  });
+  assert.equal(update.response.status, 400);
+  assert.equal(update.body.error, 'Choose a valid business province, city or municipality, and barangay.');
+});
+
+test('checkout and saved addresses reject a street address naming another city', async () => {
+  const misplaced = { ...deliveryAddress, address: '22 Ayala Ave Makati' };
+  const checkout = await request('/orders/checkout', {
+    method: 'POST',
+    cookie: customerCookie,
+    body: { items: [{ productId: 'car-1', quantity: 1 }], deliveryAddress: misplaced }
+  });
+  assert.equal(checkout.response.status, 400);
+  assert.match(checkout.body.error, /mentions Makati/);
+  const saved = await request('/addresses', { method: 'POST', cookie: customerCookie, body: misplaced });
+  assert.equal(saved.response.status, 400);
+  assert.match(saved.body.error, /mentions Makati/);
 });
 
 test('a delivered order cannot be cancelled or moved back', async () => {

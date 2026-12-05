@@ -120,7 +120,7 @@ export default function AboutPage({ onBackToShop, onOpenFlowchart }) {
             {
               step: '06',
               title: 'Multi-Axis Quality Review',
-              description: 'Buyers evaluate taste, packaging, and freshness. Direct maker reviews establish regional reputation and guide packaging preservation.',
+              description: 'After delivery, buyers score taste, packaging, and freshness and may leave a comment. Scores appear on the product and in the seller console.',
               icon: 'fa-star'
             }
           ].map((item) => (

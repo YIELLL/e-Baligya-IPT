@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import PhilippineSun from './PhilippineSun';
 import SalesOverview from './SalesOverview.jsx';
+import LocationFields from './LocationFields.jsx';
 import { groupMessageThreads } from './messageThreads.js';
 import { isFinalOrderStatus, toCsvCell } from './orderUtils.js';
 
@@ -973,25 +974,28 @@ export default function AdminDashboard({
                     ['name', 'Owner full name', 'text'],
                     ['email', 'Email address', 'email'],
                     ['phone', 'Phone number', 'tel'],
-                    ['storeName', 'Store / business name', 'text'],
-                    ['province', 'Business province', 'text'],
-                    ['city', 'City / municipality', 'text'],
-                    ['barangay', 'Barangay', 'text']
+                    ['storeName', 'Store / business name', 'text']
                   ].map(([field, label, type]) => (
-                    <label key={field} className={`block text-xs font-semibold text-gray-700 ${['storeName', 'province', 'city', 'barangay'].includes(field) ? 'sm:col-span-2' : ''}`}>
+                    <label key={field} className={`block text-xs font-semibold text-gray-700 ${field === 'storeName' ? 'sm:col-span-2' : ''}`}>
                       {label}
                       <input
                         required
                         type={type}
                         value={sellerEditDraft[field]}
                         onChange={(event) => setSellerEditDraft((draft) => ({ ...draft, [field]: event.target.value }))}
-                        maxLength={field === 'email' ? 254 : field === 'name' || field === 'storeName' ? 160 : ['province', 'city', 'barangay'].includes(field) ? 100 : 40}
+                        maxLength={field === 'email' ? 254 : field === 'phone' ? 40 : 160}
                         className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100"
                       />
                     </label>
                   ))}
+                  <LocationFields
+                    address={sellerEditDraft}
+                    onChange={setSellerEditDraft}
+                    labels={{ province: 'Business province', city: 'City / municipality', barangay: 'Barangay' }}
+                    allowUnlisted
+                  />
                 </div>
-                <p className="text-[11px] text-gray-500">Province must match a supported seller registration province. Location corrections update this seller’s existing product listings.</p>
+                <p className="text-[11px] text-gray-500">Changing the location moves this seller’s product listings with it. A store name change always carries through to them.</p>
                 {sellerSaveError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{sellerSaveError}</p>}
                 <div className="flex justify-end gap-2 border-t border-gray-100 pt-4">
                   <button type="button" onClick={() => {
