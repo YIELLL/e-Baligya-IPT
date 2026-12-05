@@ -171,7 +171,7 @@ async function run() {
         .where({ region: location.region, seller_user_id: user.id })
         .whereNot('id', 'like', 'demo-product-%')
         .first();
-      const linkedProducts = await assignUnownedRegionalProducts(trx, location.region, user.id);
+      const linkedProducts = await assignUnownedRegionalProducts(trx, location.region, user.id, storeName);
       seeded.linkedProducts += linkedProducts.length;
       if (!product) product = linkedProducts[0];
       if (!product) throw new Error(`No existing catalog product is available for ${location.region}.`);

@@ -1,4 +1,4 @@
-export async function assignUnownedRegionalProducts(trx, region, sellerUserId) {
+export async function assignUnownedRegionalProducts(trx, region, sellerUserId, storeName) {
   const products = await trx('products')
     .where({ region })
     .whereNull('seller_user_id')
@@ -6,10 +6,12 @@ export async function assignUnownedRegionalProducts(trx, region, sellerUserId) {
     .orderBy('name');
 
   for (const product of products) {
+    const changes = { seller_user_id: sellerUserId };
+    if (storeName && !product.maker) changes.maker = product.maker = storeName;
     await trx('products')
       .where({ id: product.id })
       .whereNull('seller_user_id')
-      .update({ seller_user_id: sellerUserId });
+      .update(changes);
   }
 
   return products;

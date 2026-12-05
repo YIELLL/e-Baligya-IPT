@@ -47,9 +47,11 @@ async function seedInitialAdmin() {
 try {
   await initializeDatabase();
   await seedInitialAdmin();
-  const server = app.listen(port, () => {
-    console.log(`E-Baligya API ready at http://localhost:${port}`);
+  // Express hands listen failures such as a busy port to this callback.
+  const server = await new Promise((resolve, reject) => {
+    const listener = app.listen(port, (error) => (error ? reject(error) : resolve(listener)));
   });
+  console.log(`E-Baligya API ready at http://localhost:${port}`);
   const sessionCleanup = setInterval(() => {
     db('sessions').where('expires_at', '<=', new Date().toISOString()).delete()
       .catch((error) => console.error('Session cleanup failed:', error));

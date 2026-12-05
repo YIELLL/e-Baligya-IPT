@@ -201,11 +201,13 @@ app.use('/api', (req, res, next) => {
   next();
 });
 app.use('/api', sessionMiddleware);
+// The admin and seller consoles poll every few seconds, often from a shared address.
 app.use('/api', rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 300,
+  limit: 2000,
   standardHeaders: 'draft-8',
-  legacyHeaders: false
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Try again in a few minutes.' }
 }));
 
 function publicUser(user) {
@@ -705,15 +707,17 @@ app.get('/api/auth/me', async (req, res, next) => {
   }
 });
 
-const authLimiter = rateLimit({
+const authLimitOptions = {
   windowMs: 15 * 60 * 1000,
   limit: 10,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   message: { error: 'Too many sign-in attempts. Try again later.' }
-});
+};
+const registerLimiter = rateLimit(authLimitOptions);
+const loginLimiter = rateLimit({ ...authLimitOptions, skipSuccessfulRequests: true });
 
-app.post('/api/auth/register', authLimiter, parseSellerRegistrationDocuments, async (req, res) => {
+app.post('/api/auth/register', registerLimiter, parseSellerRegistrationDocuments, async (req, res) => {
   const { email, password, name, firstName: suppliedFirstName, lastName: suppliedLastName, phone = '', role = 'customer', storeName = '', province = '', city = '', barangay = '' } = req.body || {};
   const sellerProvince = typeof province === 'string' ? province.trim() : '';
   const sellerCity = typeof city === 'string' ? city.trim() : '';
@@ -846,7 +850,7 @@ app.post('/api/auth/register', authLimiter, parseSellerRegistrationDocuments, as
   res.status(201).json({ user: publicUser(user) });
 });
 
-app.post('/api/auth/login', authLimiter, async (req, res) => {
+app.post('/api/auth/login', loginLimiter, async (req, res) => {
   const identifier = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const user = identifier === 'admin'
@@ -1085,7 +1089,7 @@ app.post('/api/orders/checkout', requireUser, requireRole('customer'), async (re
 
   const normalizedItems = new Map();
   for (const item of items) {
-    if (typeof item.productId !== 'string' || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 30) {
+    if (typeof item?.productId !== 'string' || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 30) {
       return res.status(400).json({ error: 'A product or quantity is invalid.' });
     }
     normalizedItems.set(item.productId, (normalizedItems.get(item.productId) || 0) + item.quantity);
@@ -1511,6 +1515,9 @@ app.patch('/api/admin/orders/:orderId/status', requireUser, requireRole('admin')
       if (order.status === 'cancelled' && status !== 'cancelled') {
         throw Object.assign(new Error('Cancelled orders cannot be reopened.'), { status: 409 });
       }
+      if (order.status === 'delivered' && status !== 'delivered') {
+        throw Object.assign(new Error('Delivered orders cannot be changed.'), { status: 409 });
+      }
       if (status === 'cancelled' && order.status !== 'cancelled') {
         const items = await trx('order_items').where({ order_id: order.id });
         for (const item of items) {
@@ -1659,8 +1666,15 @@ app.patch('/api/admin/sellers/:sellerId', requireUser, requireRole('admin'), asy
       if (!profile) throw Object.assign(new Error('Seller account not found.'), { status: 404 });
 
       const updatedAt = new Date().toISOString();
+      const account = await trx('users').where({ id: req.params.sellerId }).first();
+      const [firstName, ...lastNameParts] = normalizedName.split(/\s+/);
       await trx('users').where({ id: req.params.sellerId }).update({
         name: normalizedName,
+        // Keeps a seller's own first/last split unless the name itself changed.
+        ...(account.name === normalizedName ? {} : {
+          first_name: firstName.slice(0, 80),
+          last_name: lastNameParts.join(' ').slice(0, 80)
+        }),
         email: normalizedEmail,
         phone: normalizedPhone,
         updated_at: updatedAt
@@ -1727,7 +1741,7 @@ app.patch('/api/admin/sellers/:sellerId/status', requireUser, requireRole('admin
       });
       if (status === 'approved') {
         const location = sellerLocationForProvince(sellerProfile.province);
-        if (location) await assignUnownedRegionalProducts(trx, location.region, req.params.sellerId);
+        if (location) await assignUnownedRegionalProducts(trx, location.region, req.params.sellerId, sellerProfile.store_name);
       }
     });
   } catch (error) {
@@ -1782,8 +1796,13 @@ if (isProduction) {
 }
 
 app.use((error, req, res, next) => {
-  console.error('Unhandled API error:', error);
   if (res.headersSent) return next(error);
+  // Body parser errors describe a problem with the request itself.
+  if (error.expose && error.status < 500) {
+    const message = error.type === 'entity.parse.failed' ? 'The request body is not valid JSON.' : error.message;
+    return res.status(error.status).json({ error: message });
+  }
+  console.error('Unhandled API error:', error);
   res.status(500).json({ error: 'An unexpected server error occurred.' });
 });
 

@@ -234,6 +234,12 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
     return () => URL.revokeObjectURL(previewUrl);
   }, [imageFile]);
 
+  useEffect(() => {
+    if (!notice) return undefined;
+    const timer = window.setTimeout(() => setNotice(''), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
   const markMessageAsRead = async (threadId) => {
     setMessageError('');
     try {

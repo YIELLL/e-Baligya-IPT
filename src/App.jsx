@@ -8,6 +8,8 @@ import PhilippineSun from './PhilippineSun';
 import AdminDashboard from './AdminDashboard';
 import SellerDashboard from './SellerDashboard';
 import { groupMessageThreads } from './messageThreads.js';
+import { estimatedArrival, isSamePlaceName, placeSearchNames } from './orderUtils.js';
+import { PH_PROVINCES, PROVINCE_OPTIONS, isValidEmail, isValidPhilippinePhone, validateDeliveryAddress } from './addressUtils.js';
 
 const REGION_GROUPS = [
   {
@@ -56,148 +58,6 @@ const KNOWN_CITY_COORDINATES = {
   'cebu city|cebu': [10.2934946, 123.9018183],
   'davao city|davao del sur': [7.0648306, 125.6080623],
   'quezon city|metro manila': [14.6510546, 121.0486254]
-};
-const PH_PROVINCES = {
-  'Metro Manila': ['Manila', 'Quezon City', 'Makati', 'Pasig', 'Taguig', 'Parañaque', 'Las Piñas', 'Mandaluyong', 'Marikina', 'Caloocan', 'Valenzuela', 'Navotas', 'Malabon', 'San Juan', 'Pateros', 'Muntinlupa'],
-  'Abra': ['Bangued', 'Bucloc', 'Dolores', 'La Paz', 'Lagangilang', 'Pidigan', 'San Isidro', 'Tayum', 'Tineg', 'Villaviciosa'],
-  'Agusan del Norte': ['Butuan City', 'Cabadbaran', 'Carmen', 'Jabonga', 'Kitcharao', 'Las Nieves', 'Magallanes', 'Nasipit', 'Remedios T. Romualdez', 'Santiago', 'Tubay'],
-  'Agusan del Sur': ['Bayugan City', 'Bunawan', 'Esperanza', 'La Paz', 'Loreto', 'Prosperidad', 'Rosario', 'San Francisco', 'Trento', 'Veruela'],
-  'Aklan': ['Kalibo', 'Banga', 'Balete', 'Buruanga', 'Ibajay', 'Lezo', 'Madalag', 'Makato', 'Malay', 'Numancia', 'Tangalan'],
-  'Albay': ['Legazpi City', 'Ligao City', 'Tabaco City', 'Bacacay', 'Camalig', 'Daraga', 'Guinobatan', 'Jovellar', 'Malilipot', 'Malinao', 'Manito', 'Pio Duran', 'Polangui', 'Rapu-Rapu', 'Santo Domingo', 'Tiwi'],
-  'Antique': ['San Jose de Buenavista', 'Anini-y', 'Barbaza', 'Belison', 'Bugasong', 'Caluya', 'Culasi', 'Hamtic', 'Laua-an', 'Patnongon', 'Sebaste', 'Sibalom', 'Tibiao', 'Valderrama'],
-  'Apayao': ['Kabugao', 'Calanasan', 'Flora', 'Luna', 'Pudtol', 'Santa Marcela'],
-  'Aurora': ['Baler', 'Casiguran', 'Dinalungan', 'Dilasag', 'Dingalan', 'Maria Aurora', 'San Luis'],
-  'Basilan': ['Isabela City', 'Lamitan City', 'Akbar', 'Al-Barka', 'Hadji Mohammad Ajul', 'Lantawan', 'Maluso', 'Sumisip', 'Tabuan-Lasa', 'Tipo-Tipo', 'Tuburan', 'Ungkaya Pukan'],
-  'Bataan': ['Balanga City', 'Dinalupihan', 'Hermosa', 'Mariveles', 'Orani', 'Samal', 'Abucay', 'Bagac', 'Limay', 'Morong', 'Pilar'],
-  'Batanes': ['Basco', 'Itbayat', 'Ivana', 'Mahatao', 'Sabtang', 'Uyugan'],
-  'Batangas': ['Batangas City', 'Lipa City', 'Tanauan City', 'Balayan', 'Calaca', 'Cuenca', 'Lemery', 'Nasugbu', 'Rosario', 'San Juan', 'Taal', 'Tuy'],
-  'Benguet': ['Baguio City', 'La Trinidad', 'Atok', 'Bakun', 'Buguias', 'Itogon', 'Kabayan', 'Kapangan', 'Kibungan', 'Mankayan', 'Sablan', 'Tuba', 'Tublay'],
-  'Biliran': ['Naval', 'Almeria', 'Biliran', 'Cabucgayan', 'Caibiran', 'Culaba', 'Kawayan', 'Maripipi'],
-  'Bohol': ['Tagbilaran City', 'Bilar', 'Buenavista', 'Calape', 'Candijay', 'Clarin', 'Corella', 'Dagohoy', 'Danao', 'Duero', 'Garcia Hernandez', 'Getafe', 'Inabanga', 'Loon', 'Maribojoc', 'Panglao', 'Sagbayan', 'Sevilla', 'Sierra Bullones', 'Trinidad', 'Tubigon', 'Ubay', 'Valencia'],
-  'Bukidnon': ['Malaybalay City', 'Valencia City', 'Baungon', 'Cabanglasan', 'Damulog', 'Dangcagan', 'Kibawe', 'Kitaotao', 'Lantapan', 'Libona', 'Malitbog', 'Manolo Fortich', 'Maramag', 'Pangantucan', 'Quezon', 'San Fernando', 'Talakag'],
-  'Bulacan': ['Malolos City', 'San Jose del Monte City', 'Meycauayan City', 'Baliuag', 'Guiguinto', 'Plaridel', 'Pulilan', 'Hagonoy', 'Calumpit', 'Paombong', 'Bocaue', 'Marilao', 'Obando', 'Santa Maria', 'Doña Remedios Trinidad'],
-  'Cagayan': ['Tuguegarao City', 'Aparri', 'Baggao', 'Buguey', 'Calayan', 'Claveria', 'Enrile', 'Gattaran', 'Iguig', 'Lal-lo', 'Lasam', 'Pamplona', 'Peñablanca', 'Piat', 'Rizal', 'Santa Ana', 'Santa Praxedes', 'Solana', 'Sanchez-Mira', 'Santo Niño', 'Tuao'],
-  'Camarines Norte': ['Daet', 'Basud', 'Capalonga', 'Jose Panganiban', 'Labo', 'Mercedes', 'Paracale', 'San Lorenzo Ruiz', 'San Vicente', 'Santa Elena', 'Talisay'],
-  'Camarines Sur': ['Naga City', 'Iriga City', 'Pili', 'Baao', 'Balatan', 'Bato', 'Bombon', 'Buhi', 'Bula', 'Cabusao', 'Calabanga', 'Camaligan', 'Canaman', 'Caramoan', 'Del Gallego', 'Gainza', 'Garchitorena', 'Goa', 'Lagonoy', 'Libmanan', 'Lupi', 'Magarao', 'Milaor', 'Minalabac', 'Nabua', 'Ocampo', 'Pamplona', 'Pasacao', 'Pili', 'Presentacion', 'Ragay', 'Sagñay', 'San Fernando', 'San Jose', 'Sipocot', 'Siruma', 'Tigaon', 'Tinambac'],
-  'Camiguin': ['Mambajao', 'Catarman', 'Guinsiliban', 'Mahinog', 'Sagay'],
-  'Capiz': ['Roxas City', 'Dao', 'Dumalag', 'Dumarao', 'Ivisan', 'Jamindan', 'Ma-ayon', 'Mambusao', 'Panay', 'Panitan', 'Pilar', 'Pontevedra', 'President Roxas', 'Sigma', 'Tapaz'],
-  'Catanduanes': ['Virac', 'Bato', 'Caramoran', 'Gigmoto', 'Pandan', 'San Andres', 'San Miguel', 'Viga', 'Baras'],
-  'Cavite': ['Dasmariñas City', 'Bacoor City', 'Imus City', 'General Trias City', 'Tagaytay City', 'Cavite City', 'Trece Martires City', 'Alfonso', 'Amadeo', 'Carmona', 'Gen. Mariano Alvarez', 'Kawit', 'Magallanes', 'Maragondon', 'Naic', 'Noveleta', 'Rosario', 'Silang', 'Tanza'],
-  'Cebu': ['Cebu City', 'Mandaue City', 'Lapu-Lapu City', 'Talisay City', 'Danao City', 'Bogo City', 'Carcar City', 'Toledo City', 'Badian', 'Balamban', 'Argao', 'Dalaguete', 'Samboan', 'Tabogon', 'Sogod', 'Tuburan'],
-  'Cotabato': ['Kidapawan City', 'Cotabato City', 'Alamada', 'Aleosan', 'Antipas', 'Arakan', 'Banisilan', 'Carmen', 'Kabacan', 'Libungan', 'Matalam', 'Midsayap', 'Pagalungan', 'Pikit', 'President Roxas', 'Tulunan'],
-  'Davao de Oro': ['Nabunturan', 'Compostela', 'Laak', 'Mabini', 'Maco', 'Monkayo', 'Montevista', 'New Bataan', 'Pantukan', 'San Isidro'],
-  'Davao del Norte': ['Tagum City', 'Davao del Norte', 'Braulio E. Dujali', 'Carmen', 'Island Garden City of Samal', 'Kapalong', 'New Corella', 'Panabo City', 'San Isidro', 'Santo Tomas', 'Asuncion'],
-  'Davao del Sur': ['Digos City', 'Davao City', 'Bansalan', 'Hagonoy', 'Kiblawan', 'Magsaysay', 'Malalag', 'Matanao', 'Padada', 'Santa Cruz', 'Sulop'],
-  'Davao Occidental': ['Malita', 'Don Marcelino', 'Jose Abad Santos', 'Santa Maria'],
-  'Davao Oriental': ['Mati City', 'Baganga', 'Banaybanay', 'Boston', 'Caraga', 'Cateel', 'Governor Generoso', 'Lupon', 'Manay', 'San Isidro'],
-  'Dinagat Islands': ['San Jose', 'Basilisa', 'Cagdianao', 'Dinagat', 'Libjo', 'Loreto', 'Tubajon'],
-  'Eastern Samar': ['Borongan City', 'Arteche', 'Balangiga', 'Can-avid', 'Dolores', 'General MacArthur', 'Giporlos', 'Guiuan', 'Hernani', 'Jipapad', 'Lawaan', 'Llorente', 'Maslog', 'Maydolong', 'Mercedes', 'Oras', 'Quinapondan', 'Salcedo', 'San Julian', 'San Policarpo', 'Sulat', 'Taft'],
-  'Guimaras': ['Jordan', 'Buenavista', 'Nueva Valencia', 'San Lorenzo', 'Sibunag'],
-  'Ifugao': ['Lagawe', 'Alfonso Lista', 'Asipulo', 'Banaue', 'Hingyon', 'Kiangan', 'Mayoyao', 'Hungduan', 'Tinoc'],
-  'Ilocos Norte': ['Laoag City', 'Batac City', 'Bacarra', 'Badoc', 'Bangui', 'Banna', 'Carasi', 'Currimao', 'Dumalneg', 'Marcos', 'Nueva Era', 'Pagudpud', 'Paoay', 'Pasuquin', 'Piddig', 'San Nicolas', 'Sarrat', 'Solsona', 'Vintar'],
-  'Ilocos Sur': ['Vigan City', 'Candon City', 'Alilem', 'Banayoyo', 'Burgos', 'Cabugao', 'Caoayan', 'Cervantes', 'Galimuyod', 'Gregorio del Pilar', 'Lidlidda', 'Magsingal', 'Nagbukel', 'Narvacan', 'Quirino', 'Salcedo', 'Santa', 'Santa Lucia', 'Santa Maria', 'Santiago', 'Santo Domingo', 'Sigay', 'Sinait', 'Sugpon', 'Tagudin'],
-  'Iloilo': ['Iloilo City', 'Passi City', 'Barotac Nuevo', 'Bingawan', 'Calinog', 'Carles', 'Estancia', 'Guimbal', 'Janiuay', 'Lambunao', 'Mina', 'Oton', 'Pototan', 'San Dionisio', 'Sara', 'Tubungan', 'Zarraga'],
-  'Isabela': ['Ilagan City', 'Cauayan City', 'Cabagan', 'Echague', 'Gamu', 'Mallig', 'Naguilian', 'Roxas', 'San Mariano', 'Santiago City', 'Tumauini', 'Alicia', 'Angadanan', 'Benito Soliven', 'Dinapigue', 'Divilacan'],
-  'Kalinga': ['Tabuk City', 'Balbalan', 'Lubuagan', 'Pasil', 'Pinukpuk', 'Rizal', 'Tanudan', 'Tinglayan'],
-  'La Union': ['San Fernando City', 'Agoo', 'Aringay', 'Bacnotan', 'Bagulin', 'Balaoan', 'Bangar', 'Bauang', 'Burgos', 'Caba', 'Luna', 'Naguilian', 'Pugo', 'Rosario', 'San Gabriel', 'Santol', 'Santo Tomas', 'Tubao'],
-  'Laguna': ['Santa Rosa City', 'Biñan City', 'Calamba City', 'San Pablo City', 'Cabuyao City', 'San Pedro', 'Binan', 'Lumban', 'Nagcarlan', 'Paete', 'Pagsanjan', 'Pakil', 'Pangil', 'Liliw', 'Majayjay', 'Siniloan', 'Sta. Maria', 'Victoria'],
-  'Lanao del Norte': ['Iligan City', 'Tubod', 'Baroy', 'Kapatagan', 'Kauswagan', 'Kolambugan', 'Lala', 'Magsaysay', 'Maigo', 'Matungao', 'Munai', 'Nunungan', 'Pantao Ragat', 'Poona Piagapo', 'Salvador', 'Sapad', 'Tagoloan', 'Tugaya'],
-  'Lanao del Sur': ['Marawi City', 'Bacolod-Kalawi', 'Balo-i', 'Buadiposo-Buntong', 'Bubong', 'Butig', 'Ditsaan-Ramain', 'Ganassi', 'Kapai', 'Kapatagan', 'Lumbayanague', 'Madalum', 'Mansaka', 'Masiu', 'Mulondo', 'Poona Bayabao', 'Pualas', 'Saguiaran', 'Tamparan', 'Taraka', 'Tubaran', 'Wao'],
-  'Leyte': ['Tacloban City', 'Ormoc City', 'Baybay City', 'Maasin City', 'Abuyog', 'Alangalang', 'Babatngon', 'Barugo', 'Bato', 'Burauen', 'Capoocan', 'Carigara', 'Dagami', 'Dulag', 'Hilongos', 'Hindang', 'Inopacan', 'Jaro', 'Javier', 'Julita', 'Kananga', 'La Paz', 'Leyte', 'MacArthur', 'Mahaplag', 'Matag-ob', 'Matalom', 'Palo', 'Palompon', 'San Isidro', 'Santa Fe', 'Tabango', 'Tunga', 'Villaba'],
-  'Maguindanao del Norte': ['Cotabato City', 'Datu Blah T. Sinsuat', 'Datu Odin Sinsuat', 'Kabuntalan', 'Matanog', 'Northern Kabuntalan', 'Parang', 'Sultan Kudarat', 'Sultan Mastura', 'Upi'],
-  'Maguindanao del Sur': ['Buldon', 'Datu Anggal Midtimbang', 'Datu Hoffer Ampatuan', 'Datu Montawal', 'General Santos City', 'Mamasapano', 'Pandag', 'Shariff Aguak', 'Talayan', 'Upi'],
-  'Marinduque': ['Boac', 'Buenavista', 'Gasan', 'Mogpog', 'Santa Cruz', 'Torrijos'],
-  'Masbate': ['Masbate City', 'Aroroy', 'Baleno', 'Balud', 'Batuan', 'Cataingan', 'Dimasalang', 'Esperanza', 'Mandaon', 'Milagros', 'Monreal', 'Palanas', 'Pio V. Corpuz', 'Placer', 'San Fernando', 'San Jacinto', 'San Pascual', 'Uson'],
-  'Misamis Occidental': ['Ozamiz City', 'Tangub City', 'Aloran', 'Baliangao', 'Bonifacio', 'Calamba', 'Clarin', 'Concepcion', 'Don Victoriano', 'Jimenez', 'Lopez Jaena', 'Misamis Occidental', 'Panaon', 'Plaridel', 'Sapang Dalaga', 'Sinacaban', 'Tudela'],
-  'Misamis Oriental': ['Cagayan de Oro City', 'Gingoog City', 'El Salvador City', 'Balingasag', 'Balingoan', 'Claveria', 'Gitagum', 'Initao', 'Jasaan', 'Kinoguitan', 'Lagonglong', 'Lagonlong', 'Magsaysay', 'Manticao', 'Medina', 'Naawan', 'Opol', 'Salay', 'Sugbongcogon', 'Tagoloan', 'Talisayan', 'Villanueva'],
-  'Mountain Province': ['Bontoc', 'Sadanga', 'Barlig', 'Bauko', 'Besao', 'Natonin', 'Paracelis', 'Sabangan', 'Sagada', 'Tadian'],
-  'Negros Occidental': ['Bacolod City', 'Silay City', 'Talisay City', 'Bago City', 'Cadiz City', 'Escalante City', 'Himamaylan City', 'Kabankalan City', 'La Carlota City', 'Sagay City', 'San Carlos City', 'Victorias City', 'Binalbagan', 'Calatrava', 'Candoni', 'Enrique B. Magalona', 'Hinigaran', 'Hinoba-an', 'Isabela', 'Murcia', 'Pontevedra', 'Pulupandan', 'Salvador Benedicto', 'San Enrique', 'Toboso', 'Valladolid'],
-  'Negros Oriental': ['Dumaguete City', 'Bayawan City', 'Bais City', 'Canlaon City', 'Guihulngan City', 'Tanjay City', 'Amlan', 'Ayungon', 'Bacong', 'Basay', 'Bindoy', 'Dauin', 'Jimalalud', 'La Libertad', 'Mabinay', 'Pamplona', 'San Jose', 'Santa Catalina', 'Siaton', 'Sibulan', 'Valencia', 'Zamboanguita'],
-  'Northern Samar': ['Catarman', 'Allen', 'Biri', 'Bobon', 'Capul', 'Catubig', 'Gamay', 'Laoang', 'Lapinig', 'Las Navas', 'Lavezares', 'Lope de Vega', 'Mapanas', 'Mondragon', 'Palapag', 'Pambujan', 'Rosario', 'San Antonio', 'San Isidro', 'San Jose', 'San Roque', 'Santo Niño', 'Victoria'],
-  'Nueva Ecija': ['Palayan City', 'Cabanatuan City', 'San Jose City', 'Aliaga', 'Bongabon', 'Cabiao', 'Carranglan', 'Cuyapo', 'Gabaldon', 'Gapan', 'Gen. Tinio', 'Guimba', 'Jaen', 'Laur', 'Licab', 'Llanera', 'Lupao', 'Nampicuan', 'Pantabangan', 'Peñaranda', 'Quezon', 'Rizal', 'San Antonio', 'San Isidro', 'San Leonardo', 'Santa Rosa', 'Santo Domingo', 'Talavera', 'Talugtug', 'Zaragoza'],
-  'Nueva Vizcaya': ['Bayombong', 'Alfonso Castaneda', 'Ambaguio', 'Aritao', 'Bagabag', 'Bambang', 'Dupax del Norte', 'Dupax del Sur', 'Kasibu', 'Kayapa', 'Magdiwang', 'Santa Fe', 'Solano', 'Villaverde'],
-  'Occidental Mindoro': ['Mamburao', 'Abra de Ilog', 'Calintaan', 'Looc', 'Lubang', 'Paluan', 'Rizal', 'Sablayan', 'San Jose', 'Santa Cruz'],
-  'Oriental Mindoro': ['Calapan City', 'Puerto Galera', 'Baco', 'Bansud', 'Bongabong', 'Bulalacao', 'Gloria', 'Mansalay', 'Naujan', 'Pinamalayan', 'Pola', 'Socorro', 'Victoria'],
-  'Palawan': ['Puerto Princesa City', 'Coron', 'El Nido', 'Aborlan', 'Busuanga', 'Cagayancillo', 'Culion', 'Dumaran', 'Roxas', 'San Vicente', 'Taytay', 'Tropical'],
-  'Pampanga': ['San Fernando City', 'Angeles City', 'Mabalacat City', 'Bacolor', 'Candaba', 'Floridablanca', 'Guagua', 'Lubao', 'Macabebe', 'Magalang', 'Mexico', 'Minantok', 'Porac', 'San Luis', 'San Simon', 'Santa Ana', 'Santa Rita', 'Santo Tomas', 'Arayat'],
-  'Pangasinan': ['Lingayen', 'Dagupan City', 'Urdaneta City', 'Alaminos City', 'San Carlos City', 'Binmaley', 'Bolinao', 'Bugallon', 'Calasiao', 'Dasol', 'Infanta', 'Mabini', 'Malasiqui', 'Mangaldan', 'Mapandan', 'Natividad', 'Pozorrubio', 'Rosales', 'Santa Barbara', 'Sual', 'Tayug', 'Villasis'],
-  'Quezon': ['Lucena City', 'Tayabas City', 'Agdangan', 'Atimonan', 'Buenavista', 'Burdeos', 'Calauag', 'Candelaria', 'Catanauan', 'Dolores', 'General Luna', 'Gumaca', 'Infanta', 'Jomalig', 'Lopez', 'Lucban', 'Macalelon', 'Mauban', 'Padre Burgos', 'Pagbilao', 'Panukulan', 'Patnanungan', 'Perez', 'Pitogo', 'Plaridel', 'Polillo', 'Quezon', 'Real', 'Sampaloc', 'San Andres', 'San Antonio', 'San Francisco', 'San Narciso', 'Sariaya', 'Tagkawayan', 'Tiaong', 'Unisan'],
-  'Quirino': ['Cabarroguis', 'Diffun', 'Madela', 'Saguday', 'Aglipay'],
-  'Rizal': ['Antipolo City', 'Rodriguez', 'Cainta', 'Taytay', 'San Mateo', 'Pasig', 'Teresa', 'Binangonan', 'Cardona', 'Baras', 'Morong', 'Pililla', 'Tanay', 'Jala-Jala', 'Montalban', 'Angono'],
-  'Romblon': ['Romblon', 'Alcantara', 'Banton', 'Cajidiocan', 'Calatrava', 'Concepcion', 'Corcuera', 'Ferrol', 'Looc', 'Odiongan', 'San Agustin', 'San Andres', 'San Fernando', 'Santa Fe', 'Santa Maria'],
-  'Samar': ['Catbalogan City', 'Calbayog City', 'Allen', 'Basey', 'Borongan', 'Calbiga', 'Daram', 'Gandara', 'Hinabangan', 'Jiabong', 'Marabut', 'Matuguinao', 'Motiong', 'Pagsanghan', 'Paranas', 'Pinabacdao', 'San Jorge', 'San Sebastian', 'Santa Margarita', 'Talalora', 'Tarangnan', 'Villareal', 'Zumarraga'],
-  'Sarangani': ['Alabel', 'Glan', 'Kiamba', 'Maasim', 'Maitum', 'Malapatan', 'Malungon'],
-  'Siquijor': ['Siquijor', 'Enrique Villanueva', 'Larena', 'Lazi', 'Maria', 'San Juan'],
-  'Sorsogon': ['Sorsogon City', 'Bulan', 'Castilla', 'Donsol', 'Gubat', 'Irosin', 'Juban', 'Magallanes', 'Matnog', 'Pilar', 'Prieto Diaz', 'Santa Magdalena'],
-  'South Cotabato': ['Koronadal City', 'General Santos City', 'Lake Sebu', 'Polomolok', 'Santo Niño', 'Surallah', 'Tampakan', 'Tantangan', 'Tupi'],
-  'Southern Leyte': ['Maasin City', 'Bontoc', 'Hinunangan', 'Libagon', 'Liloan', 'Macrohon', 'Malitbog', 'Padre Burgos', 'Pintuyan', 'Saint Bernard', 'San Francisco', 'San Juan', 'Sogod', 'Tomas Oppus'],
-  'Sultan Kudarat': ['Isulan', 'Tacurong City', 'Bagumbayan', 'Columbio', 'Esperanza', 'Gulani', 'Lutayan', 'Palimbang', 'President Quirino', 'Sen. Ninoy Aquino'],
-  'Sulu': ['Jolo', 'Luuk', 'Maimbung', 'Old Panamao', 'Pangutaran', 'Parang', 'Siasi', 'Talipao', 'Tapul', 'Tongkil'],
-  'Surigao del Norte': ['Surigao City', 'Alegria', 'Bacuag', 'Claver', 'Dapa', 'Del Carmen', 'General Luna', 'Gigaquit', 'Mainit', 'Malimono', 'Pilar', 'Placer', 'San Benito', 'San Francisco', 'Santa Monica', 'Sison', 'Tagana-an', 'Tubod'],
-  'Surigao del Sur': ['Tandag City', 'Bislig City', 'Barobo', 'Bayabas', 'Cagwait', 'Cantilan', 'Carmen', 'Carrascal', 'Hinatuan', 'Lanuza', 'Lianga', 'Lingig', 'Madrid', 'Marihatag', 'San Agustin', 'Tagbina', 'Tago'],
-  'Tarlac': ['Tarlac City', 'Concepcion', 'Paniqui', 'Capas', 'Gerona', 'La Paz', 'Moncada', 'Pura', 'Ramos', 'San Clemente', 'San Jose', 'San Manuel', 'Santa Ignacia', 'Victoria'],
-  'Tawi-Tawi': ['Bongao', 'Bato-bato', 'Mapun', 'Panglima Sugala', 'Sapa-Sapa', 'Simunul', 'South Ubian', 'Tandubas', 'Turtle Islands'],
-  'Zambales': ['Iba', 'Olongapo City', 'Subic', 'Botolan', 'Cabangan', 'Candelaria', 'Castillejos', 'Masinloc', 'Palauig', 'San Antonio', 'San Felipe', 'San Marcelino', 'Santa Cruz'],
-  'Zamboanga del Norte': ['Dipolog City', 'Dapitan City', 'Sindangan', 'Katipunan', 'La Libertad', 'Liloy', 'Manukan', 'Mutia', 'Polanco', 'President Manuel A. Roxas', 'Rizal', 'Salug', 'Siayan', 'Sibuco', 'Sibutad', 'Tampilisan'],
-  'Zamboanga del Sur': ['Pagadian City', 'Zamboanga City', 'Aurora', 'Bayog', 'Dimataling', 'Dinas', 'Dumalinao', 'Guipos', 'Kumalarang', 'Lakewood', 'Labangan', 'Mahayag', 'Margosatubig', 'Midsalip', 'Molave', 'Ramon Magsaysay', 'San Pablo', 'Sominot', 'Tabina', 'Tambulig', 'Tigbao', 'Tukuran', 'Vincenzo A. Sagun'],
-  'Zamboanga Sibugay': ['Ipil', 'Kabasalan', 'Mabuhay', 'Malangas', 'Naga', 'Olutanga', 'Payao', 'Roseller Lim', 'Siay', 'Titay', 'Tungawan']
-};
-const PROVINCE_OPTIONS = Object.keys(PH_PROVINCES);
-const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
-const isValidPhilippinePhone = (phone) => {
-  const digits = String(phone || '').replace(/\D/g, '');
-  return /^09\d{9}$/.test(digits) || /^639\d{9}$/.test(digits);
-};
-const normalizeLocation = (value) => String(value || '')
-  .toLowerCase()
-  .replace(/\b(city|municipality|town)\b/g, '')
-  .replace(/[^a-z0-9]+/g, ' ')
-  .trim()
-  .replace(/\s+/g, ' ');
-const addressContainsLocation = (address, location) => {
-  const normalizedAddress = ` ${normalizeLocation(address)} `;
-  const normalizedLocation = normalizeLocation(location);
-  return Boolean(normalizedLocation) && normalizedAddress.includes(` ${normalizedLocation} `);
-};
-const findAddressLocationMismatch = ({ address, city, province }) => {
-  const mentionedProvince = PROVINCE_OPTIONS.find((candidate) =>
-    normalizeLocation(candidate) !== normalizeLocation(province)
-    && addressContainsLocation(address, candidate)
-  );
-  if (mentionedProvince) {
-    return `The delivery address mentions ${mentionedProvince}, but the selected province is ${province}. Please correct the address or province.`;
-  }
-
-  const selectedCity = normalizeLocation(city);
-  const mentionedCities = Object.entries(PH_PROVINCES)
-    .flatMap(([, cities]) => cities)
-    .filter((cityName) => addressContainsLocation(address, cityName))
-    .sort((a, b) => normalizeLocation(b).length - normalizeLocation(a).length);
-  const mentionedCity = mentionedCities.find((cityName) => {
-    const normalizedCity = normalizeLocation(cityName);
-    const cityBelongsToSelectedProvince = (PH_PROVINCES[province] || []).some(
-      (selectedProvinceCity) => normalizeLocation(selectedProvinceCity) === normalizedCity
-    );
-    return normalizedCity !== selectedCity && !cityBelongsToSelectedProvince;
-  });
-
-  if (mentionedCity) {
-    return `The delivery address mentions ${mentionedCity}, but the selected city is ${city}. Please correct the address or city.`;
-  }
-  return '';
-};
-const validateDeliveryAddress = (deliveryAddress) => {
-  const { name, phone, email, address, barangay, city, province } = deliveryAddress;
-  if (![name, phone, email, address, barangay, city, province].every((value) => String(value || '').trim())) {
-    return 'Complete the recipient name, phone, email, street address, barangay, city, and province.';
-  }
-  if (!isValidPhilippinePhone(phone)) {
-    return 'Enter a valid Philippine mobile number, such as 0917 123 4567.';
-  }
-  if (!isValidEmail(email)) {
-    return 'Enter a valid email address for this delivery contact.';
-  }
-  return findAddressLocationMismatch(deliveryAddress);
 };
 const formatPeso = (amount, decimals = 0) =>
   `₱${Number(amount).toLocaleString('en-PH', {
@@ -273,6 +133,18 @@ const mapAdminProduct = (product) => {
     maker: product.maker || localProduct?.maker || 'Independent MSME',
     image: product.image || localProduct?.image || FALLBACK_IMAGE,
     status: ({ active: 'Verified', pending: 'Pending', suspended: 'Unverified' })[product.status] || product.status
+  };
+};
+
+const mapCatalogProduct = (product) => {
+  const localProduct = delicacies.find((item) => item.id === product.id);
+  return {
+    ...localProduct,
+    ...product,
+    maker: product.maker || localProduct?.maker || 'Independent MSME',
+    image: product.image || localProduct?.image || FALLBACK_IMAGE,
+    rating: localProduct?.rating || 0,
+    reviewCount: localProduct?.reviewCount || 0
   };
 };
 
@@ -460,6 +332,14 @@ function DeliveryLocationFields({ address, onChange, compact = false }) {
   );
 }
 
+const NO_ACTIVE_ORDER = {
+  orderId: '',
+  totalAmount: 0,
+  products: [],
+  deliveryAddress: null,
+  paymentMethod: 'Not applicable'
+};
+
 function App() {
   const [view, setView] = useState('shop');
   const [scrollToProducts, setScrollToProducts] = useState(false);
@@ -533,13 +413,7 @@ function App() {
   const [authError, setAuthError] = useState('');
   const [resetEmail, setResetEmail] = useState('');
   const [resetMessage, setResetMessage] = useState('');
-  const [activeOrder, setActiveOrder] = useState({
-    orderId: '',
-    totalAmount: 0,
-    products: [],
-    deliveryAddress: null,
-    paymentMethod: 'Not applicable'
-  });
+  const [activeOrder, setActiveOrder] = useState(NO_ACTIVE_ORDER);
   const [marketplaceOrders, setMarketplaceOrders] = useState([]);
   const [productStock, setProductStock] = useState(() => delicacies.reduce((stock, product) => {
     stock[product.id] = product.stock ?? 20;
@@ -615,13 +489,17 @@ function App() {
   const subtotal = selectedCartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const activeTrackedOrder = marketplaceOrders.find((order) => order.id === activeOrder.orderId);
   const trackingStatus = activeTrackedOrder?.status || activeOrder.status || 'Pending';
-  const completedTrackingSteps = {
-    Pending: 1,
-    Processing: 2,
-    Shipped: 3,
-    Delivered: 4,
-    Cancelled: 0
-  }[trackingStatus] ?? 1;
+  const hasTrackedOrder = Boolean(activeOrder.orderId);
+  const completedTrackingSteps = hasTrackedOrder
+    ? { Pending: 1, Processing: 2, Shipped: 3, Delivered: 4, Cancelled: 0 }[trackingStatus] ?? 1
+    : 0;
+  const arrivalEstimate = estimatedArrival(activeTrackedOrder?.createdAt, trackingStatus);
+  // Order items record only what was bought; seller and location details come from the catalog.
+  const activeOrderProducts = useMemo(() => (activeOrder.products || []).map((item) => {
+    const listing = catalogProducts.find((product) => String(product.id) === String(item.id));
+    return { ...listing, ...item, maker: item.maker || listing?.maker || 'Independent MSME' };
+  }), [activeOrder.products, catalogProducts]);
+  const originProvince = activeOrderProducts[0]?.province;
   const shipping = selectedCartItems.length === 0 ? 0 : shippingFeeRate;
   const total = subtotal + shipping;
   const shelfTitle = region !== 'ALL'
@@ -644,6 +522,8 @@ function App() {
         setModal('');
         setCartOpen(false);
         setRegionMenuOpen(false);
+        // A leftover #admin would stop the footer link from reopening the sign-in dialog.
+        if (!adminAuthenticated && window.location.hash === '#admin') window.location.hash = '';
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -665,9 +545,13 @@ function App() {
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('hashchange', handleHashChange);
-      toastTimers.current.forEach((timer) => window.clearTimeout(timer));
     };
   }, [adminAuthenticated]);
+
+  useEffect(() => {
+    const timers = toastTimers.current;
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, []);
 
   useEffect(() => {
     setProfileDraft(currentUser);
@@ -700,6 +584,17 @@ function App() {
     };
   }, [adminAuthenticated, view]);
 
+  const showCatalog = (apiProducts) => {
+    const products = apiProducts.map(mapCatalogProduct);
+    setCatalogProducts(products);
+    setProductStock(Object.fromEntries(products.map((product) => [product.id, product.stock])));
+  };
+
+  const refreshCatalog = async () => {
+    const { products } = await apiRequest('/products');
+    showCatalog(products);
+  };
+
   useEffect(() => {
     let cancelled = false;
     const loadStore = async () => {
@@ -711,19 +606,7 @@ function App() {
         ]);
         if (cancelled) return;
         setShippingFeeRate(storeConfig.shippingFee);
-        const products = productPayload.products.map((product) => {
-          const localProduct = delicacies.find((item) => item.id === product.id);
-          return {
-            ...localProduct,
-            ...product,
-            maker: product.maker || localProduct?.maker || 'Independent MSME',
-            image: product.image || localProduct?.image || FALLBACK_IMAGE,
-            rating: localProduct?.rating || 0,
-            reviewCount: localProduct?.reviewCount || 0
-          };
-        });
-        setCatalogProducts(products);
-        setProductStock(Object.fromEntries(products.map((product) => [product.id, product.stock])));
+        showCatalog(productPayload.products);
 
         const serverUser = authPayload.user;
         if (!serverUser) {
@@ -734,50 +617,17 @@ function App() {
           const user = { ...guestUser, ...serverUser, isLoggedIn: true, paymentMethod: 'Not applicable' };
           setCurrentUser(user);
           setProfileDraft(user);
-          setAdminAuthenticated(serverUser.role === 'admin');
           if (serverUser.role === 'seller') setView('seller');
-          const ordersPath = serverUser.role === 'admin'
-            ? '/admin/orders'
-            : serverUser.role === 'seller'
-              ? '/seller/orders'
-              : '/orders';
-          const ordersPayload = await apiRequest(ordersPath);
-          if (!cancelled) {
-            const mappedOrders = (ordersPayload.orders || []).map((order) =>
-              mapApiOrder(order, order.customerEmail || serverUser.email, order.customerName)
-            );
-            setMarketplaceOrders(mappedOrders);
-          }
           if (serverUser.role === 'admin') {
-            const [customersPayload, productsPayload, sellersPayload, summaryPayload, supportMessagesPayload] = await Promise.all([
-              apiRequest('/admin/customers'),
-              apiRequest('/admin/products'),
-              apiRequest('/admin/sellers'),
-              apiRequest('/admin/summary'),
-              apiRequest('/admin/support/messages')
-            ]);
+            // The console reports orders that arrive after it opens as new, so load them first.
+            await refreshAdminData().finally(() => setAdminAuthenticated(true));
+          } else {
+            setAdminAuthenticated(false);
+            const ordersPayload = await apiRequest(serverUser.role === 'seller' ? '/seller/orders' : '/orders');
             if (!cancelled) {
-              setRegisteredCustomers(customersPayload.customers || []);
-              setAdminProducts((productsPayload.products || []).map(mapAdminProduct));
-              setAdminSellers((sellersPayload.sellers || []).map((seller) => ({
-                id: seller.id,
-                name: seller.name,
-                storeName: seller.store_name,
-                phone: seller.phone,
-                businessName: seller.business_name,
-                email: seller.email,
-                region: seller.region || '',
-                island: seller.island || '',
-                province: seller.province,
-                city: seller.city || '',
-                barangay: seller.barangay || '',
-                documents: seller.documents || [],
-                products: (productsPayload.products || []).filter((product) => product.seller_user_id === seller.id).length,
-                sales: 0,
-                status: ({ approved: 'Verified', pending: 'Pending', rejected: 'Unverified' })[seller.status] || seller.status
-              })));
-              setAdminStats(summaryPayload);
-              setAdminSupportMessages(supportMessagesPayload.messages || []);
+              setMarketplaceOrders((ordersPayload.orders || []).map((order) =>
+                mapApiOrder(order, order.customerEmail || serverUser.email, order.customerName)
+              ));
             }
           }
         }
@@ -898,39 +748,39 @@ function App() {
       const cacheKey = `${lookupCity}|${province}`.toLowerCase();
       if (geocodeCache.has(cacheKey)) return geocodeCache.get(cacheKey);
 
-      const params = new URLSearchParams({
-        name: lookupCity,
-        count: '10',
-        language: 'en',
-        format: 'json'
-      });
-
-      const controller = new AbortController();
-      requestControllers.add(controller);
-      const timeoutId = window.setTimeout(() => controller.abort(), 4000);
-      let candidates;
-      try {
-        const response = await fetch(`https://geocoding-api.open-meteo.com/v1/search?${params}`, { signal: controller.signal });
-        if (!response.ok) throw new Error(`Map lookup failed (${response.status}).`);
-        const data = await response.json();
-        candidates = data.results || [];
-      } finally {
-        window.clearTimeout(timeoutId);
-        requestControllers.delete(controller);
-      }
+      const fetchCandidates = async (name) => {
+        const params = new URLSearchParams({ name, count: '10', language: 'en', format: 'json' });
+        const controller = new AbortController();
+        requestControllers.add(controller);
+        const timeoutId = window.setTimeout(() => controller.abort(), 4000);
+        try {
+          const response = await fetch(`https://geocoding-api.open-meteo.com/v1/search?${params}`, { signal: controller.signal });
+          if (!response.ok) throw new Error(`Map lookup failed (${response.status}).`);
+          const data = await response.json();
+          return data.results || [];
+        } finally {
+          window.clearTimeout(timeoutId);
+          requestControllers.delete(controller);
+        }
+      };
 
       const normalize = (value) => String(value || '').trim().toLowerCase();
-      const namedCandidates = candidates.filter((candidate) =>
-        candidate.country_code === 'PH' && normalize(candidate.name) === normalize(lookupCity)
-      );
       const normalizeProvince = (value) => {
         const normalized = normalize(value).replace(/^(province|municipality) of /, '');
         return normalized === 'national capital region' ? 'metro manila' : normalized;
       };
-      const result = namedCandidates.find((candidate) => {
-        const administrativeAreas = [candidate.admin1, candidate.admin2, candidate.admin3, candidate.admin4];
-        return administrativeAreas.some((area) => normalizeProvince(area) === normalizeProvince(province));
-      }) || (namedCandidates.length === 1 ? namedCandidates[0] : null);
+
+      let result = null;
+      for (const name of placeSearchNames(lookupCity)) {
+        const namedCandidates = (await fetchCandidates(name)).filter((candidate) =>
+          candidate.country_code === 'PH' && isSamePlaceName(candidate.name, lookupCity)
+        );
+        result = namedCandidates.find((candidate) => {
+          const administrativeAreas = [candidate.admin1, candidate.admin2, candidate.admin3, candidate.admin4];
+          return administrativeAreas.some((area) => normalizeProvince(area) === normalizeProvince(province));
+        }) || (namedCandidates.length === 1 ? namedCandidates[0] : null);
+        if (result) break;
+      }
       if (!result) return null;
       const coordinates = [Number(result.latitude), Number(result.longitude)];
       if (!coordinates.every(Number.isFinite)) return null;
@@ -941,7 +791,6 @@ function App() {
     const initializeMap = async () => {
       const destinationCity = activeOrder.deliveryAddress?.city;
       const destinationProvince = activeOrder.deliveryAddress?.province;
-      const originProvince = activeOrder.products?.[0]?.province;
       const fallbackKey = `${destinationCity || ''}|${destinationProvince || ''}`.toLowerCase();
       let destination = KNOWN_CITY_COORDINATES[fallbackKey] || null;
       let origin = null;
@@ -997,9 +846,13 @@ function App() {
         setMapMessage(`Showing the approximate delivery area: ${destinationCity}, ${destinationProvince}.`);
       } else {
         map.setView([12.8797, 121.774], 5);
-        setMapMessage(destinationCity && destinationProvince
-          ? `Could not find ${destinationCity}, ${destinationProvince}. The map is centered on the Philippines; verify the saved delivery location.`
-          : 'This order is missing a delivery city or province, so its destination cannot be mapped.');
+        if (!activeOrder.orderId) {
+          setMapMessage('Enter an order number to see its delivery route.');
+        } else {
+          setMapMessage(destinationCity && destinationProvince
+            ? `Could not find ${destinationCity}, ${destinationProvince}. The map is centered on the Philippines; verify the saved delivery location.`
+            : 'This order is missing a delivery city or province, so its destination cannot be mapped.');
+        }
       }
     };
 
@@ -1020,7 +873,7 @@ function App() {
         trackingMapInstanceRef.current = null;
       }
     };
-  }, [modal, activeOrder.deliveryAddress?.city, activeOrder.deliveryAddress?.province, activeOrder.products]);
+  }, [modal, activeOrder.orderId, activeOrder.deliveryAddress?.city, activeOrder.deliveryAddress?.province, originProvince]);
 
   const notify = (message, type = 'info') => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -1048,7 +901,24 @@ function App() {
     return false;
   };
 
+  const openAdminConsole = () => {
+    setModal('');
+    setView('admin');
+    window.location.hash = 'admin';
+    refreshAdminData().catch((error) => setApiError(error.message));
+  };
+
+  const leaveAdminConsole = () => {
+    setModal('');
+    setView('shop');
+    window.location.hash = '';
+  };
+
   const openAccountModal = () => {
+    if (adminAuthenticated) {
+      openAdminConsole();
+      return;
+    }
     setAuthError('');
     setAuthRole('customer');
     setAuthLoginRole('customer');
@@ -1427,7 +1297,7 @@ function App() {
     setPaymentLoading(true);
     try {
       if (selectedCheckoutAddressId === 'new' && saveCheckoutAddress) {
-        await apiRequest('/addresses', {
+        const { address } = await apiRequest('/addresses', {
           method: 'POST',
           body: {
             ...checkoutAddress,
@@ -1435,8 +1305,11 @@ function App() {
             isDefault: makeCheckoutAddressDefault || !savedAddresses.length
           }
         });
+        // Retrying a failed checkout must not save the same address again.
+        setSaveCheckoutAddress(false);
         const { addresses } = await apiRequest('/addresses');
         updateAddressBook(addresses);
+        setSelectedCheckoutAddressId(address.id);
       }
       const { order } = await apiRequest('/orders/checkout', {
         method: 'POST',
@@ -1567,42 +1440,8 @@ function App() {
       setAuthLoginRole('customer');
       setSellerRegistrationProvince('');
       setSellerRegistrationCity('');
-      setAdminAuthenticated(user.role === 'admin');
-      if (user.role === 'admin') {
-        const [ordersPayload, customersPayload, productsPayload, sellersPayload, summaryPayload, supportMessagesPayload] = await Promise.all([
-          apiRequest('/admin/orders'),
-          apiRequest('/admin/customers'),
-          apiRequest('/admin/products'),
-          apiRequest('/admin/sellers'),
-          apiRequest('/admin/summary'),
-          apiRequest('/admin/support/messages')
-        ]);
-        setMarketplaceOrders((ordersPayload.orders || []).map((order) =>
-          mapApiOrder(order, order.customerEmail, order.customerName)
-        ));
-        setRegisteredCustomers(customersPayload.customers || []);
-        setAdminProducts((productsPayload.products || []).map(mapAdminProduct));
-        setAdminSellers((sellersPayload.sellers || []).map((seller) => ({
-          id: seller.id,
-          name: seller.name,
-          storeName: seller.store_name,
-          phone: seller.phone,
-          businessName: seller.business_name,
-          email: seller.email,
-          region: seller.region || '',
-          island: seller.island || '',
-          province: seller.province,
-          city: seller.city || '',
-          barangay: seller.barangay || '',
-          documents: seller.documents || [],
-          products: (productsPayload.products || []).filter((product) => product.seller_user_id === seller.id).length,
-          sales: 0,
-          status: ({ approved: 'Verified', pending: 'Pending', rejected: 'Unverified' })[seller.status] || seller.status
-        })));
-        setAdminStats(summaryPayload);
-        setAdminSupportMessages(supportMessagesPayload.messages || []);
-        setView('admin');
-      } else if (user.role === 'seller') {
+      setAdminAuthenticated(false);
+      if (user.role === 'seller') {
         setView('seller');
         const { orders } = await apiRequest('/seller/orders');
         setMarketplaceOrders((orders || []).map((order) => mapApiOrder(order, user.email)));
@@ -1614,7 +1453,6 @@ function App() {
       }
     } catch (error) {
       setAuthError(error.message);
-      setApiError(error.message);
       notify(error.message, 'error');
     }
   };
@@ -1654,6 +1492,13 @@ function App() {
     }).catch((error) => notify(error.message, 'error'));
   };
 
+  // The browser may be shared, so nothing about the signed-out account's orders can stay behind.
+  const clearOrderSession = () => {
+    setMarketplaceOrders([]);
+    setActiveOrder(NO_ACTIVE_ORDER);
+    setTrackInputId('');
+  };
+
   const logoutUser = async () => {
     try {
       await apiRequest('/auth/logout', { method: 'POST' });
@@ -1665,6 +1510,8 @@ function App() {
       return;
     }
     const signedOutUser = { ...guestUser, name: 'Account' };
+    clearOrderSession();
+    setView('shop');
     setCurrentUser(signedOutUser);
     setProfileDraft(signedOutUser);
     setProfileEdit(false);
@@ -1784,38 +1631,7 @@ function App() {
         setAdminLoginError('This account does not have administrator access.');
         return;
       }
-      const [ordersPayload, customersPayload, productsPayload, sellersPayload, summaryPayload, supportMessagesPayload] = await Promise.all([
-        apiRequest('/admin/orders'),
-        apiRequest('/admin/customers'),
-        apiRequest('/admin/products'),
-        apiRequest('/admin/sellers'),
-        apiRequest('/admin/summary'),
-        apiRequest('/admin/support/messages')
-      ]);
-      setMarketplaceOrders((ordersPayload.orders || []).map((order) =>
-        mapApiOrder(order, order.customerEmail, order.customerName)
-      ));
-      setRegisteredCustomers(customersPayload.customers || []);
-      setAdminProducts((productsPayload.products || []).map(mapAdminProduct));
-      setAdminSellers((sellersPayload.sellers || []).map((seller) => ({
-        id: seller.id,
-        name: seller.name,
-        storeName: seller.store_name,
-        phone: seller.phone,
-        businessName: seller.business_name,
-        email: seller.email,
-        region: seller.region || '',
-        island: seller.island || '',
-        province: seller.province,
-        city: seller.city || '',
-        barangay: seller.barangay || '',
-        documents: seller.documents || [],
-        products: (productsPayload.products || []).filter((product) => product.seller_user_id === seller.id).length,
-        sales: 0,
-        status: ({ approved: 'Verified', pending: 'Pending', rejected: 'Unverified' })[seller.status] || seller.status
-      })));
-      setAdminStats(summaryPayload);
-      setAdminSupportMessages(supportMessagesPayload.messages || []);
+      await refreshAdminData().catch((error) => setApiError(error.message));
       setCurrentUser({ ...guestUser, ...user, isLoggedIn: true });
       setAdminAuthenticated(true);
       setAdminLoginError('');
@@ -1834,6 +1650,7 @@ function App() {
       notify(error.message, 'error');
       return;
     }
+    clearOrderSession();
     setAdminAuthenticated(false);
     setCurrentUser({ ...guestUser, name: 'Account' });
     setModal('');
@@ -1848,6 +1665,7 @@ function App() {
       notify(error.message, 'error');
       return;
     }
+    clearOrderSession();
     setCurrentUser({ ...guestUser, name: 'Account' });
     setView('shop');
   };
@@ -1973,16 +1791,7 @@ function App() {
               body: { status: apiStatus }
             });
             setAdminProducts((items) => items.map((item) => item.id === productId ? { ...item, status } : item));
-            const { products } = await apiRequest('/products');
-            setCatalogProducts(products.map((product) => {
-              const localProduct = delicacies.find((item) => item.id === product.id);
-              return {
-                ...localProduct,
-                ...product,
-                maker: product.maker || localProduct?.maker || 'Independent MSME',
-                image: product.image || localProduct?.image || FALLBACK_IMAGE
-              };
-            }));
+            await refreshCatalog();
           }}
           onSellerStatusChange={async (sellerId, status) => {
             const apiStatus = ({ Verified: 'approved', Pending: 'pending', Unverified: 'rejected' })[status];
@@ -1991,6 +1800,9 @@ function App() {
               body: { status: apiStatus }
             });
             setAdminSellers((items) => items.map((seller) => seller.id === sellerId ? { ...seller, status } : seller));
+            // Approval can hand the seller unassigned products, which changes product counts and the catalog.
+            await Promise.all([refreshAdminData(), refreshCatalog()])
+              .catch((error) => setApiError(error.message));
           }}
           onSellerUpdate={async (sellerId, changes) => {
             const { seller } = await apiRequest(`/admin/sellers/${encodeURIComponent(sellerId)}`, {
@@ -2028,7 +1840,8 @@ function App() {
             );
           }}
           onTrackOrder={openAdminOrderTracking}
-          onBackToShop={logoutAdmin}
+          onBackToShop={leaveAdminConsole}
+          onSignOut={logoutAdmin}
         />
         {modal === 'tracking' && (
           <Modal title="Track order" icon="fa-location-dot" onClose={() => setModal('')} size="max-w-5xl">
@@ -2036,9 +1849,9 @@ function App() {
               <div className="grid overflow-hidden rounded-xl border border-gray-200 bg-white lg:grid-cols-[1.4fr_.8fr]">
                 <section className="relative min-h-[330px] overflow-hidden bg-[#071b2d] sm:min-h-[420px]">
                   <div ref={trackingMapRef} className="absolute inset-0 h-full w-full" aria-label="Interactive delivery route map"></div>
-                  <div className="pointer-events-none absolute left-4 top-4 z-[500] rounded-lg border border-white/20 bg-slate-950/80 px-3 py-2 text-white backdrop-blur-md">
+                  <div className="pointer-events-none absolute left-14 top-4 z-[500] max-w-[calc(100%-4.5rem)] rounded-lg border border-white/20 bg-slate-950/80 px-3 py-2 text-white backdrop-blur-md">
                     <p className="text-[10px] font-semibold uppercase tracking-widest text-teal-200">Approximate route</p>
-                    <p className="mt-0.5 max-w-[70vw] text-xs font-semibold leading-relaxed">{trackingMapMessage}</p>
+                    <p className="mt-0.5 text-xs font-semibold leading-relaxed">{trackingMapMessage}</p>
                   </div>
                 </section>
                 <section className="space-y-4 bg-[#101823] p-5 text-white sm:p-6">
@@ -2079,6 +1892,11 @@ function App() {
     );
   }
 
+  const accountIcon = adminAuthenticated ? 'fa-user-shield' : 'fa-user';
+  const accountLabel = adminAuthenticated
+    ? 'Admin console'
+    : currentUser.isLoggedIn ? currentUser.name.split(' ')[0] : 'Account';
+
   return (
     <div className="flex min-h-screen flex-col bg-gray-50 font-sans text-gray-900 antialiased">
       {apiError && (
@@ -2087,12 +1905,12 @@ function App() {
         </div>
       )}
       <header className="sticky top-0 z-40 border-b border-gray-800 bg-gray-950">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-4 sm:gap-4 sm:px-6 lg:px-8">
           <button type="button" onClick={resetFilters} className="flex shrink-0 items-center gap-2.5 text-left">
             <PhilippineSun className="h-7 w-7 shrink-0" />
             <span>
-              <span className="block font-serif text-xl font-bold tracking-tight text-white">E-Baligya</span>
-              <span className="hidden text-2xs font-medium text-gray-400 sm:block">Philippine Pasalubong Marketplace</span>
+              <span className="block font-serif text-lg font-bold tracking-tight text-white sm:text-xl">E-Baligya</span>
+              <span className="hidden text-2xs font-medium text-gray-400 lg:block">Philippine Pasalubong Marketplace</span>
             </span>
           </button>
 
@@ -2116,15 +1934,15 @@ function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <div className="relative" ref={regionMenuRef}>
-              <button type="button" onClick={() => setRegionMenuOpen((open) => !open)} className="flex items-center gap-1.5 rounded-md border border-gray-700 bg-gray-950 px-3 py-2 text-sm font-medium text-gray-200 transition hover:border-gray-600 hover:bg-gray-900">
+              <button type="button" onClick={() => setRegionMenuOpen((open) => !open)} aria-label={`Filter by region: ${region === 'ALL' ? 'all 17 regions' : region}`} aria-expanded={regionMenuOpen} className="flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md border border-gray-700 bg-gray-950 px-3 py-2 text-sm font-medium text-gray-200 transition hover:border-gray-600 hover:bg-gray-900">
                 <i className="fa-solid fa-map-location-dot text-gray-400" aria-hidden="true"></i>
-                <span className="hidden sm:inline">{region === 'ALL' ? '17 Regions' : region}</span>
-                <i className="fa-solid fa-chevron-down text-xs text-gray-400" aria-hidden="true"></i>
+                <span className="hidden xl:inline">{region === 'ALL' ? '17 Regions' : region}</span>
+                <i className="fa-solid fa-chevron-down hidden text-xs text-gray-400 xl:inline" aria-hidden="true"></i>
               </button>
               {regionMenuOpen && (
-                <div className="absolute right-0 z-50 mt-1.5 max-h-[80vh] w-[min(90vw,680px)] overflow-y-auto rounded-lg border border-gray-200 bg-white p-4 shadow-lg sm:p-5">
+                <div className="fixed inset-x-3 top-16 z-50 mx-auto mt-1.5 max-h-[80vh] max-w-[680px] xl:absolute xl:inset-x-auto xl:right-0 xl:top-auto xl:w-[680px] overflow-y-auto rounded-lg border border-gray-200 bg-white p-4 shadow-lg sm:p-5">
                   <div className="mb-3 flex items-center justify-between border-b border-gray-100 pb-3">
                     <div>
                       <h3 className="text-sm font-semibold text-gray-900">Philippine Administrative Regions</h3>
@@ -2152,27 +1970,30 @@ function App() {
                 </div>
               )}
             </div>
-            <button type="button" onClick={openOrders} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition ${view === 'orders' ? 'border-blue-500 bg-blue-950 text-blue-200' : 'border-gray-700 text-gray-200 hover:border-gray-600 hover:bg-gray-900'}`}>
-              <i className="fa-solid fa-bag-shopping text-gray-400" aria-hidden="true"></i><span>Orders</span>
+            <button type="button" onClick={openOrders} aria-label="Orders" className={`flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition ${view === 'orders' ? 'border-blue-500 bg-blue-950 text-blue-200' : 'border-gray-700 text-gray-200 hover:border-gray-600 hover:bg-gray-900'}`}>
+              <i className="fa-solid fa-bag-shopping text-gray-400" aria-hidden="true"></i><span className="hidden xl:inline">Orders</span>
             </button>
             {currentUser.isLoggedIn && currentUser.role === 'customer' && (
-              <button type="button" onClick={openCustomerMessages} aria-label={`Messages${customerUnreadCount ? `, ${customerUnreadCount} unread` : ''}`} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition ${view === 'messages' ? 'border-blue-500 bg-blue-950 text-blue-200' : 'border-gray-700 text-gray-200 hover:border-gray-600 hover:bg-gray-900'}`}>
-                <i className="fa-solid fa-message text-gray-400" aria-hidden="true"></i><span className="hidden sm:inline">Messages</span>
-                {customerUnreadCount > 0 && <span className="rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-bold text-white">{customerUnreadCount}</span>}
+              <button type="button" onClick={openCustomerMessages} aria-label={`Messages${customerUnreadCount ? `, ${customerUnreadCount} unread` : ''}`} className={`relative flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition ${view === 'messages' ? 'border-blue-500 bg-blue-950 text-blue-200' : 'border-gray-700 text-gray-200 hover:border-gray-600 hover:bg-gray-900'}`}>
+                <i className="fa-solid fa-message text-gray-400" aria-hidden="true"></i><span className="hidden xl:inline">Messages</span>
+                {customerUnreadCount > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-bold text-white xl:static">{customerUnreadCount}</span>}
               </button>
             )}
-            <button type="button" onClick={openAccountModal} className="hidden items-center gap-1.5 rounded-md border border-gray-700 px-3 py-2 text-sm font-medium text-gray-200 transition hover:border-gray-600 hover:bg-gray-900 sm:flex">
-              <i className="fa-solid fa-user text-gray-400" aria-hidden="true"></i><span>{currentUser.isLoggedIn ? currentUser.name.split(' ')[0] : 'Account'}</span>
+            <button type="button" onClick={openAccountModal} aria-label={accountLabel} className="hidden min-h-11 min-w-11 justify-center items-center gap-1.5 rounded-md border border-gray-700 px-3 py-2 text-sm font-medium text-gray-200 transition hover:border-gray-600 hover:bg-gray-900 sm:flex">
+              <i className={`fa-solid ${accountIcon} text-gray-400`} aria-hidden="true"></i><span className="hidden xl:inline">{accountLabel}</span>
             </button>
-            <button type="button" onClick={() => setCartOpen(true)} aria-label={`Open basket, ${itemCount} items`} className="relative flex items-center gap-1.5 rounded-md border border-blue-700 bg-blue-700 px-3 py-2 text-sm font-semibold text-white transition hover:bg-blue-800">
+            <button type="button" onClick={() => setCartOpen(true)} aria-label={`Open basket, ${itemCount} items`} className="relative flex min-h-11 items-center gap-1.5 rounded-md border border-blue-700 bg-blue-700 px-2.5 py-2 xl:px-3 text-sm font-semibold text-white transition hover:bg-blue-800">
               <i className="fa-solid fa-basket-shopping" aria-hidden="true"></i>
-              <span className="hidden sm:inline">Basket</span>
+              <span className="hidden xl:inline">Basket</span>
               <span className="tabular flex h-4.5 min-w-[1.125rem] items-center justify-center rounded-full bg-white px-1 text-[10px] font-bold text-blue-700">{itemCount}</span>
             </button>
           </div>
         </div>
-        <div className="border-t border-gray-800 px-4 pb-2.5 pt-2 md:hidden">
-          <input type="search" value={query} onChange={(event) => { setQuery(event.target.value); if (view !== 'shop') setView('shop'); }} placeholder="Search delicacies, makers, regions..." aria-label="Search delicacies" className="w-full rounded-md border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-100 placeholder:text-gray-500 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-900" />
+        <div className="flex gap-2 border-t border-gray-800 px-4 pb-2.5 pt-2 md:hidden">
+          <input type="search" value={query} onChange={(event) => { setQuery(event.target.value); if (view !== 'shop') setView('shop'); }} placeholder="Search delicacies, makers, regions..." aria-label="Search delicacies" className="min-w-0 flex-1 rounded-md border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-100 placeholder:text-gray-500 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-900" />
+          <button type="button" onClick={openAccountModal} aria-label={adminAuthenticated ? accountLabel : 'Account'} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-gray-700 text-gray-200 hover:border-gray-600 hover:bg-gray-900 sm:hidden">
+            <i className={`fa-solid ${accountIcon}`} aria-hidden="true"></i>
+          </button>
         </div>
       </header>
 
@@ -2591,10 +2412,12 @@ function App() {
             <section className="rounded-lg border border-gray-200 bg-gray-50 p-4">
               <p className="text-2xs font-semibold uppercase tracking-wide text-gray-400">Seller</p>
               <h3 className="mt-1 text-sm font-semibold text-gray-900">{sellerContactProduct.maker}</h3>
-              <p className="mt-2 flex items-start gap-2 text-xs text-gray-600">
-                <i className="fa-solid fa-location-dot mt-0.5 text-gray-400" aria-hidden="true"></i>
-                <span>{formatProductLocation(sellerContactProduct)}</span>
-              </p>
+              {formatProductLocation(sellerContactProduct) && (
+                <p className="mt-2 flex items-start gap-2 text-xs text-gray-600">
+                  <i className="fa-solid fa-location-dot mt-0.5 text-gray-400" aria-hidden="true"></i>
+                  <span>{formatProductLocation(sellerContactProduct)}</span>
+                </p>
+              )}
               <p className="mt-2 text-xs leading-relaxed text-gray-500">
                 No direct contact listed. Send an inquiry through this form.
               </p>
@@ -2806,9 +2629,9 @@ function App() {
             <div className="grid overflow-hidden rounded-xl border border-gray-200 bg-white lg:grid-cols-[1.45fr_.75fr]">
               <section className="relative min-h-[330px] overflow-hidden bg-[#071b2d] sm:min-h-[390px]">
                 <div ref={trackingMapRef} className="absolute inset-0 h-full w-full" aria-label="Interactive delivery route map"></div>
-                <div className="pointer-events-none absolute left-4 top-4 z-[500] rounded-lg border border-white/20 bg-slate-950/80 px-3 py-2 text-white backdrop-blur-md">
+                <div className="pointer-events-none absolute left-14 top-4 z-[500] max-w-[calc(100%-4.5rem)] rounded-lg border border-white/20 bg-slate-950/80 px-3 py-2 text-white backdrop-blur-md">
                   <p className="text-[10px] font-semibold uppercase tracking-widest text-teal-200">Approximate route</p>
-                  <p className="mt-0.5 max-w-[70vw] text-xs font-semibold leading-relaxed">{trackingMapMessage}</p>
+                  <p className="mt-0.5 text-xs font-semibold leading-relaxed">{trackingMapMessage}</p>
                 </div>
               </section>
 
@@ -2816,15 +2639,21 @@ function App() {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-teal-300">
-                      {trackingStatus === 'Pending' ? 'Order received' : trackingStatus === 'Processing' ? 'Preparing your order' : trackingStatus === 'Shipped' ? 'With the courier' : trackingStatus === 'Delivered' ? 'Delivery complete' : 'Order cancelled'}
+                      {!hasTrackedOrder ? 'Order tracking' : trackingStatus === 'Pending' ? 'Order received' : trackingStatus === 'Processing' ? 'Preparing your order' : trackingStatus === 'Shipped' ? 'With the courier' : trackingStatus === 'Delivered' ? 'Delivery complete' : 'Order cancelled'}
                     </p>
-                    <h3 className="mt-2 text-xl font-bold">{trackingStatus}</h3>
+                    <h3 className="mt-2 text-xl font-bold">{hasTrackedOrder ? trackingStatus : 'No order selected'}</h3>
                   </div>
                   <span className="flex h-10 w-10 items-center justify-center rounded-full border border-teal-300/30 bg-teal-400/10 text-teal-300">
                     <i className="fa-solid fa-truck-fast"></i>
                   </span>
                 </div>
-                <p className="mt-3 text-sm leading-relaxed text-slate-300">Estimated arrival <strong className="text-white">Dec 8–10</strong></p>
+                <p className="mt-3 text-sm leading-relaxed text-slate-300">
+                  {!hasTrackedOrder ? 'Enter an order number above to see its progress.'
+                    : trackingStatus === 'Delivered' ? 'This order has been delivered.'
+                    : trackingStatus === 'Cancelled' ? 'This order will not be delivered.'
+                    : arrivalEstimate ? <>Estimated arrival <strong className="text-white">{arrivalEstimate}</strong></>
+                    : 'No arrival estimate is available for this order.'}
+                </p>
 
                 <div className="mt-7 grid grid-cols-4 items-center">
                   {[
@@ -2843,13 +2672,15 @@ function App() {
                   ))}
                 </div>
 
-                <div className="mt-7 rounded-lg border border-white/10 bg-white/[0.04] p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Order number</p>
-                    <button type="button" onClick={() => navigator.clipboard?.writeText(activeOrder.orderId)} className="text-slate-400 hover:text-white" aria-label="Copy order number"><i className="fa-solid fa-copy"></i></button>
+                {hasTrackedOrder && (
+                  <div className="mt-7 rounded-lg border border-white/10 bg-white/[0.04] p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Order number</p>
+                      <button type="button" onClick={() => navigator.clipboard?.writeText(activeOrder.orderId)} className="text-slate-400 hover:text-white" aria-label="Copy order number"><i className="fa-solid fa-copy"></i></button>
+                    </div>
+                    <p className="tabular mt-1 font-mono text-lg font-bold text-white">{activeOrder.orderId}</p>
                   </div>
-                  <p className="tabular mt-1 font-mono text-lg font-bold text-white">{activeOrder.orderId}</p>
-                </div>
+                )}
 
                 {activeOrder.deliveryAddress && (
                   <div className="mt-3 rounded-lg border border-white/10 bg-white/[0.04] p-4">
@@ -2891,16 +2722,12 @@ function App() {
 
               <section className="rounded-xl border border-gray-200 bg-white p-4">
                 <h3 className="text-sm font-semibold text-gray-900">Need assistance?</h3>
-                <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className={`mt-3 grid gap-2 ${activeOrderProducts.length ? 'grid-cols-2' : 'grid-cols-1'}`}>
                   <button type="button" onClick={() => openCustomerSupport('tracking')} className="rounded-lg border border-gray-200 px-3 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">
                     <i className="fa-solid fa-headset mb-1 block text-base text-gray-400"></i>Support
                   </button>
-                  {activeOrder.products?.[0] ? (
-                    <button type="button" onClick={() => contactOrderSeller(activeOrder.products[0])} className="rounded-lg border border-gray-200 px-3 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">
-                      <i className="fa-solid fa-store mb-1 block text-base text-gray-400"></i>Seller
-                    </button>
-                  ) : (
-                    <button type="button" onClick={() => setModal('seller-contact')} className="rounded-lg border border-gray-200 px-3 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">
+                  {activeOrderProducts.length > 0 && (
+                    <button type="button" onClick={() => contactOrderSeller(activeOrderProducts[0])} className="rounded-lg border border-gray-200 px-3 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">
                       <i className="fa-solid fa-store mb-1 block text-base text-gray-400"></i>Seller
                     </button>
                   )}

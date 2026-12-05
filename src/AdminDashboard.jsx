@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import PhilippineSun from './PhilippineSun';
 import SalesOverview from './SalesOverview.jsx';
 import { groupMessageThreads } from './messageThreads.js';
+import { isFinalOrderStatus, toCsvCell } from './orderUtils.js';
 
 const formatPeso = (amount) =>
   new Intl.NumberFormat('en-PH', {
@@ -42,7 +43,8 @@ export default function AdminDashboard({
   onSupportMessageReply,
   onTrackOrder,
   onRefresh,
-  onBackToShop
+  onBackToShop,
+  onSignOut
 }) {
   const [activeTab, setActiveTab] = useState('overview');
   const [query, setQuery] = useState('');
@@ -55,7 +57,12 @@ export default function AdminDashboard({
   const [stockDrafts, setStockDrafts] = useState({});
   const [supportReplyDrafts, setSupportReplyDrafts] = useState({});
   const [sendingSupportReply, setSendingSupportReply] = useState('');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButtonRef = useRef(null);
+  const menuCloseRef = useRef(null);
+  const notify = (text) => setNotice({ text });
+  const notifyError = (text) => setNotice({ text, isError: true });
   const [selectedSeller, setSelectedSeller] = useState(null);
   const [sellerEditDraft, setSellerEditDraft] = useState(null);
   const [sellerEditMode, setSellerEditMode] = useState(false);
@@ -75,7 +82,7 @@ export default function AdminDashboard({
   const previousOrderIds = useRef(new Set(orders.map((order) => order.id)));
 
   const tabItems = [
-    ['overview', 'grid-2', 'Overview'],
+    ['overview', 'table-cells-large', 'Overview'],
     ['orders', 'receipt', 'Orders'],
     ['products', 'boxes-stacked', 'Products'],
     ['msmes', 'store', 'MSME Partners'],
@@ -92,13 +99,34 @@ export default function AdminDashboard({
     const newOrders = orders.filter((order) => !previousOrderIds.current.has(order.id));
     previousOrderIds.current = new Set(orders.map((order) => order.id));
     if (newOrders.length) {
-      setNotice(`${newOrders.length} new order${newOrders.length === 1 ? '' : 's'} received.`);
+      const text = `${newOrders.length} new order${newOrders.length === 1 ? '' : 's'} received.`;
+      setNotice((current) => current?.isError ? current : { text });
       setNewOrderNotifications((current) => [
         ...current,
         ...newOrders.filter((order) => !current.some((item) => item.id === order.id))
       ].slice(-10));
     }
   }, [orders]);
+
+  useEffect(() => {
+    if (!notice || notice.isError) return undefined;
+    const timer = window.setTimeout(() => setNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const menuButton = menuButtonRef.current;
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    menuCloseRef.current?.focus();
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      window.removeEventListener('keydown', closeOnEscape);
+      menuButton?.focus();
+    };
+  }, [menuOpen]);
 
   const filteredOrders = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -124,6 +152,14 @@ export default function AdminDashboard({
       [product.name, product.region, product.province, product.city, product.barangay, product.maker].join(' ').toLowerCase().includes(needle)
     );
   }, [products, query]);
+
+  const filteredSellers = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return msmes;
+    return msmes.filter((partner) =>
+      [partner.id, partner.name, partner.storeName, partner.email, partner.province, partner.city, partner.barangay].join(' ').toLowerCase().includes(needle)
+    );
+  }, [msmes, query]);
 
   const customerRows = useMemo(() => {
     const accountCustomers = registeredCustomers.map((customer) => {
@@ -163,23 +199,25 @@ export default function AdminDashboard({
     try {
       await onSupportMessageReply?.(threadId, text);
       setSupportReplyDrafts((drafts) => ({ ...drafts, [threadId]: '' }));
-      setNotice('Support reply sent.');
+      notify('Support reply sent.');
     } catch (error) {
-      setNotice(error.message);
+      notifyError(error.message);
     } finally {
       setSendingSupportReply('');
     }
   };
 
   const updateOrderStatus = async (orderId, status) => {
-    if (orders.find((order) => order.id === orderId)?.status === 'Cancelled') {
-      setNotice(`Cancelled order ${orderId} is locked and cannot be changed.`);
+    const currentStatus = orders.find((order) => order.id === orderId)?.status;
+    if (isFinalOrderStatus(currentStatus)) {
+      notifyError(`${currentStatus} order ${orderId} is locked and cannot be changed.`);
       return;
     }
+    if (isFinalOrderStatus(status) && !window.confirm(`Mark order ${orderId} as ${status}? This cannot be undone.`)) return;
     try {
       await onOrderStatusChange?.(orderId, status);
     } catch (error) {
-      setNotice(error.message);
+      notifyError(error.message);
       return;
     }
     const changedAt = new Date();
@@ -189,21 +227,28 @@ export default function AdminDashboard({
       status,
       time: changedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     }, ...items].slice(0, 5));
-    setNotice(`Order ${orderId} moved to ${status}.`);
+    notify(`Order ${orderId} moved to ${status}.`);
   };
 
   const updateStock = async (productId, stock) => {
     const updatedStock = Math.max(0, Math.floor(Number(stock) || 0));
+    const clearDraft = () => setStockDrafts((items) => {
+      const next = { ...items };
+      delete next[productId];
+      return next;
+    });
+    // Leaving the field empty or untouched is not a stock change.
+    if (String(stock).trim() === '' || updatedStock === productStock[productId]) {
+      clearDraft();
+      return;
+    }
     try {
       await onProductStockChange?.(productId, updatedStock);
       setProductStock((items) => ({ ...items, [productId]: updatedStock }));
-      setStockDrafts((items) => {
-        const next = { ...items };
-        delete next[productId];
-        return next;
-      });
+      clearDraft();
+      notify(`${products.find((item) => item.id === productId)?.name || 'Product'} stock set to ${updatedStock}.`);
     } catch (error) {
-      setNotice(error.message);
+      notifyError(error.message);
     }
   };
 
@@ -212,18 +257,18 @@ export default function AdminDashboard({
     try {
       await onProductStatusChange?.(productId, status);
       setProductStatus((items) => ({ ...items, [productId]: status }));
-      setNotice(`${product?.name || 'Product'} changed to ${status}.`);
+      notify(`${product?.name || 'Product'} changed to ${status}.`);
     } catch (error) {
-      setNotice(error.message);
+      notifyError(error.message);
     }
   };
 
-  const updateMsmeStatus = async (partnerId, status) => {
+  const updateMsmeStatus = async (partner, status) => {
     try {
-      await onSellerStatusChange?.(partnerId, status);
-      setNotice(`MSME ${partnerId} changed to ${status}.`);
+      await onSellerStatusChange?.(partner.id, status);
+      notify(`${partner.storeName || partner.name} changed to ${status}.`);
     } catch (error) {
-      setNotice(error.message);
+      notifyError(error.message);
     }
   };
 
@@ -270,7 +315,7 @@ export default function AdminDashboard({
     setPasswordResetError('');
     try {
       await onSellerPasswordReset(selectedSeller.id, passwordResetDraft);
-      setNotice(`Password reset for ${selectedSeller.email}.`);
+      notify(`Password reset for ${selectedSeller.email}.`);
       setPasswordResetOpen(false);
       setPasswordResetDraft('');
       setPasswordConfirmation('');
@@ -300,7 +345,7 @@ export default function AdminDashboard({
         barangay: savedSeller.barangay || ''
       });
       setSellerEditMode(false);
-      setNotice(`Seller details updated for ${sellerEditDraft.name}.`);
+      notify(`Seller details updated for ${sellerEditDraft.name}.`);
     } catch (error) {
       setSellerSaveError(error.message);
     } finally {
@@ -312,9 +357,9 @@ export default function AdminDashboard({
     setRefreshing(true);
     try {
       await onRefresh?.();
-      setNotice('Dashboard data refreshed.');
+      notify('Dashboard data refreshed.');
     } catch (error) {
-      setNotice(error.message);
+      notifyError(error.message);
     } finally {
       setRefreshing(false);
     }
@@ -322,7 +367,6 @@ export default function AdminDashboard({
 
   const exportOrders = () => {
     const columns = ['Order', 'Customer', 'Customer email', 'Region', 'Date', 'Items', 'Payment status', 'Order status', 'Total'];
-    const escapeCsv = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
     const rows = orders.map((order) => [
       order.id,
       order.customer,
@@ -334,46 +378,67 @@ export default function AdminDashboard({
       order.status,
       order.total
     ]);
-    const csv = [columns, ...rows].map((row) => row.map(escapeCsv).join(',')).join('\r\n');
+    const csv = [columns, ...rows].map((row) => row.map(toCsvCell).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url;
     link.download = `e-baligya-orders-${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
     URL.revokeObjectURL(url);
-    setNotice('Order report downloaded.');
+    notify('Order report downloaded.');
   };
 
   const title = tabItems.find(([key]) => key === activeTab)?.[2] || 'Overview';
+  const searchLabel = ({
+    orders: 'Search orders...',
+    products: 'Search products...',
+    msmes: 'Search MSME partners...',
+    customers: 'Search customers...',
+    support: 'Search messages...'
+  })[activeTab];
+
+  const openTab = (key, nextQuery = '') => {
+    setActiveTab(key);
+    setQuery(nextQuery);
+    setMenuOpen(false);
+  };
 
   return (
     <div className="min-h-screen bg-gray-50 font-sans text-gray-900">
       {notice && (
-        <div className="fixed right-4 top-20 z-[70] flex items-center gap-2 rounded-lg border border-emerald-200 bg-white px-4 py-3 text-xs font-semibold text-emerald-700 shadow-lg" role="status">
-          <i className="fa-solid fa-circle-check"></i>
-          {notice}
-          <button type="button" onClick={() => setNotice('')} className="ml-2 text-gray-400 hover:text-gray-700" aria-label="Dismiss notification">
-            <i className="fa-solid fa-xmark"></i>
+        <div className={`fixed right-4 top-20 z-[70] flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-lg border bg-white px-4 py-3 text-xs font-semibold shadow-lg ${notice.isError ? 'border-red-200 text-red-700' : 'border-emerald-200 text-emerald-700'}`} role={notice.isError ? 'alert' : 'status'}>
+          <i className={`fa-solid ${notice.isError ? 'fa-circle-exclamation' : 'fa-circle-check'}`} aria-hidden="true"></i>
+          {notice.text}
+          <button type="button" onClick={() => setNotice(null)} className="ml-2 text-gray-400 hover:text-gray-700" aria-label="Dismiss notification">
+            <i className="fa-solid fa-xmark" aria-hidden="true"></i>
           </button>
         </div>
       )}
 
-      <aside className="fixed inset-y-0 left-0 z-50 hidden w-64 flex-col border-r border-gray-800 bg-gray-950 text-gray-300 lg:flex">
-        <button type="button" onClick={onBackToShop} className="flex h-16 items-center gap-2.5 border-b border-gray-800 px-5 text-left">
-          <PhilippineSun className="h-8 w-8" />
-          <span>
-            <span className="block font-serif text-lg font-bold text-white">E-Baligya</span>
-            <span className="block text-[10px] font-semibold uppercase tracking-widest text-amber-400">Admin Console</span>
-          </span>
-        </button>
+      {menuOpen && <div className="fixed inset-0 z-[45] bg-gray-950/60 lg:hidden" onClick={() => setMenuOpen(false)} aria-hidden="true"></div>}
 
-        <nav className="flex-1 space-y-1 p-3">
+      <aside id="admin-menu" className={`fixed inset-y-0 left-0 z-50 w-64 flex-col border-r border-gray-800 bg-gray-950 text-gray-300 lg:flex ${menuOpen ? 'flex' : 'hidden'}`}>
+        <div className="flex h-16 items-center justify-between border-b border-gray-800 pr-2">
+          <button type="button" onClick={onBackToShop} className="flex h-full items-center gap-2.5 px-5 text-left">
+            <PhilippineSun className="h-8 w-8" />
+            <span>
+              <span className="block font-serif text-lg font-bold text-white">E-Baligya</span>
+              <span className="block text-[10px] font-semibold uppercase tracking-widest text-amber-400">Admin Console</span>
+            </span>
+          </button>
+          <button ref={menuCloseRef} type="button" onClick={() => setMenuOpen(false)} aria-label="Close admin menu" className="grid h-11 w-11 place-items-center rounded-md text-gray-400 hover:bg-gray-900 hover:text-white lg:hidden">
+            <i className="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-1 overflow-y-auto p-3" aria-label="Admin sections">
           {tabItems.map(([key, icon, label]) => (
             <button
               key={key}
               type="button"
-              onClick={() => { setActiveTab(key); setQuery(''); }}
-              className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm transition ${activeTab === key ? 'bg-blue-700 text-white' : 'text-gray-400 hover:bg-gray-900 hover:text-white'}`}
+              onClick={() => openTab(key)}
+              aria-current={activeTab === key ? 'page' : undefined}
+              className={`flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm transition ${activeTab === key ? 'bg-blue-700 text-white' : 'text-gray-400 hover:bg-gray-900 hover:text-white'}`}
             >
               <i className={`fa-solid fa-${icon} w-4 text-center ${activeTab === key ? 'text-blue-200' : 'text-gray-500'}`}></i>
               {label}
@@ -384,10 +449,14 @@ export default function AdminDashboard({
           ))}
         </nav>
 
-        <div className="border-t border-gray-800 p-3">
-          <button type="button" onClick={onBackToShop} className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-gray-400 hover:bg-gray-900 hover:text-white">
-            <i className="fa-solid fa-store w-4 text-center"></i>
+        <div className="space-y-1 border-t border-gray-800 p-3">
+          <button type="button" onClick={onBackToShop} className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-gray-400 hover:bg-gray-900 hover:text-white">
+            <i className="fa-solid fa-store w-4 text-center" aria-hidden="true"></i>
             Back to marketplace
+          </button>
+          <button type="button" onClick={onSignOut} className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-gray-400 hover:bg-gray-900 hover:text-white">
+            <i className="fa-solid fa-right-from-bracket w-4 text-center" aria-hidden="true"></i>
+            Sign out
           </button>
         </div>
       </aside>
@@ -395,8 +464,9 @@ export default function AdminDashboard({
       <div className="lg:pl-64">
         <header className="sticky top-0 z-40 flex h-16 items-center justify-between border-b border-gray-200 bg-white px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
-            <button type="button" onClick={onBackToShop} className="lg:hidden">
-              <PhilippineSun className="h-8 w-8" />
+            <button ref={menuButtonRef} type="button" onClick={() => setMenuOpen(true)} aria-label={supportUnreadCount > 0 ? 'Open admin menu, unread support messages' : 'Open admin menu'} aria-expanded={menuOpen} aria-controls="admin-menu" className="relative grid h-11 w-11 shrink-0 place-items-center rounded-md border border-gray-200 text-gray-600 hover:bg-gray-50 lg:hidden">
+              <i className="fa-solid fa-bars" aria-hidden="true"></i>
+              {supportUnreadCount > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-blue-600" aria-hidden="true"></span>}
             </button>
             <div>
               <p className="text-[10px] font-semibold uppercase tracking-widest text-gray-400">E-Baligya Management</p>
@@ -404,15 +474,18 @@ export default function AdminDashboard({
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <div className="relative hidden sm:block">
-              <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-400"></i>
-              <input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder={activeTab === 'products' ? 'Search products...' : 'Search...'}
-                className="w-52 rounded-md border border-gray-200 bg-gray-50 py-2 pl-8 pr-3 text-xs focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
-              />
-            </div>
+            {searchLabel && (
+              <div className="relative hidden sm:block">
+                <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-gray-400" aria-hidden="true"></i>
+                <input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={searchLabel}
+                  aria-label={searchLabel}
+                  className="w-52 rounded-md border border-gray-200 bg-gray-50 py-2 pl-8 pr-3 text-xs focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                />
+              </div>
+            )}
             <div className="relative">
               <button
                 type="button"
@@ -559,6 +632,9 @@ export default function AdminDashboard({
 
         <main className="mx-auto max-w-[1440px] p-4 sm:p-6 lg:p-8">
           {apiError && <p role="alert" className="mb-5 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">API error: {apiError}</p>}
+          {searchLabel && (
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={searchLabel} aria-label={searchLabel} className="mb-4 w-full rounded-md border border-gray-200 bg-white px-3 py-2.5 text-sm sm:hidden" />
+          )}
           {activeTab === 'overview' && (
             <div className="space-y-6">
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -627,9 +703,6 @@ export default function AdminDashboard({
                 </div>
                 <button type="button" onClick={exportOrders} className="rounded-md border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50"><i className="fa-solid fa-download mr-1.5"></i>Export</button>
               </div>
-              <div className="px-4 py-3 sm:hidden">
-                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search orders..." className="w-full rounded-md border border-gray-200 px-3 py-2 text-xs" />
-              </div>
               <OrderTable orders={filteredOrders} onStatusChange={updateOrderStatus} onTrackOrder={onTrackOrder} />
             </section>
           )}
@@ -639,26 +712,23 @@ export default function AdminDashboard({
               <div className="flex items-center justify-between border-b border-gray-100 px-5 py-4">
                 <div><h2 className="text-sm font-semibold text-gray-900">Product Inventory</h2><p className="mt-0.5 text-xs text-gray-400">{filteredProducts.length} delicacies in catalog</p></div>
               </div>
-              <div className="px-4 py-3 sm:hidden">
-                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search products..." className="w-full rounded-md border border-gray-200 px-3 py-2 text-xs" />
-              </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-gray-100 bg-gray-50 text-[10px] uppercase tracking-wider text-gray-400">
                     <tr><th className="px-5 py-3 font-semibold">Product</th><th className="px-5 py-3 font-semibold">Region</th><th className="px-5 py-3 font-semibold">Price</th><th className="px-5 py-3 font-semibold">Stock</th><th className="px-5 py-3 font-semibold">Status</th></tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {filteredProducts.slice(0, 30).map((product) => {
+                    {filteredProducts.map((product) => {
                       const stock = productStock[product.id] ?? product.stock ?? 20;
                       const status = productStatus[product.id] || 'Verified';
                       return (
                         <tr key={product.id} className="hover:bg-gray-50">
                           <td className="px-5 py-3">
-                            <div className="flex items-center gap-3"><img src={product.image} alt="" className="h-10 w-10 rounded-md object-cover" /><div><p className="font-semibold text-gray-900">{product.name}</p><p className="mt-0.5 text-[10px] text-gray-400">{[product.barangay ? `Brgy. ${product.barangay}` : '', product.city, product.province].filter(Boolean).join(', ')}</p></div></div>
+                            <div className="flex items-center gap-3"><img src={product.image} alt="" loading="lazy" className="h-10 w-10 rounded-md object-cover" /><div><p className="font-semibold text-gray-900">{product.name}</p><p className="mt-0.5 text-[10px] text-gray-400">{[product.barangay ? `Brgy. ${product.barangay}` : '', product.city, product.province].filter(Boolean).join(', ')}</p></div></div>
                           </td>
                           <td className="px-5 py-3 text-gray-600">{product.region}</td>
                           <td className="px-5 py-3 font-semibold text-gray-900">{formatPeso(product.price)}</td>
-                          <td className="px-5 py-3"><input type="number" min="0" value={stockDrafts[product.id] ?? stock} onChange={(event) => setStockDrafts((items) => ({ ...items, [product.id]: event.target.value }))} onBlur={(event) => updateStock(product.id, event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} className="w-20 rounded-md border border-gray-200 px-2 py-1.5 tabular text-gray-700" /></td>
+                          <td className="px-5 py-3"><input type="number" min="0" aria-label={`Stock for ${product.name}`} value={stockDrafts[product.id] ?? stock} onChange={(event) => setStockDrafts((items) => ({ ...items, [product.id]: event.target.value }))} onBlur={(event) => updateStock(product.id, event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} className="w-20 rounded-md border border-gray-200 px-2 py-1.5 tabular text-gray-700" /></td>
                           <td className="px-5 py-3">
                             <select
                               value={status}
@@ -687,7 +757,7 @@ export default function AdminDashboard({
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-gray-100 bg-gray-50 text-[10px] uppercase tracking-wider text-gray-400"><tr><th className="px-5 py-3">Partner</th><th className="px-5 py-3">Location</th><th className="px-5 py-3">Documents</th><th className="px-5 py-3">Products</th><th className="px-5 py-3">Contact</th><th className="px-5 py-3">Status</th><th className="px-5 py-3">Details</th></tr></thead>
                   <tbody className="divide-y divide-gray-100">
-                    {msmes.map((partner) => (
+                    {filteredSellers.map((partner) => (
                       <tr key={partner.id} className="hover:bg-gray-50">
                         <td className="px-5 py-4"><p className="font-semibold text-gray-900">{partner.storeName || partner.name}</p><p className="mt-0.5 text-[10px] text-gray-500">Owner: {partner.name}</p><p className="mt-0.5 text-[10px] text-gray-400">{partner.id}</p></td>
                         <td className="px-5 py-4 text-gray-600">
@@ -716,7 +786,7 @@ export default function AdminDashboard({
                         <td className="px-5 py-4">
                           <select
                             value={partner.status}
-                            onChange={(event) => updateMsmeStatus(partner.id, event.target.value)}
+                            onChange={(event) => updateMsmeStatus(partner, event.target.value)}
                             aria-label={`Change verification status for ${partner.name}`}
                             className={`rounded-full border px-2 py-1 text-[11px] font-semibold ${STATUS_STYLES[partner.status]}`}
                           >
@@ -734,6 +804,7 @@ export default function AdminDashboard({
                     ))}
                   </tbody>
                 </table>
+                {!filteredSellers.length && <div className="py-12 text-center text-sm text-gray-400">No matching MSME partners found.</div>}
               </div>
             </section>
           )}
@@ -757,7 +828,7 @@ export default function AdminDashboard({
                               const isCancelled = receiptOrder?.status === 'Cancelled';
                               return (
                               <span key={receipt} className="inline-flex items-center gap-1">
-                                <button type="button" onClick={() => setNotice(`Receipt ${receipt} selected.`)} className="rounded-md border border-gray-200 bg-white px-2 py-1 font-mono text-[10px] font-semibold text-blue-700 hover:border-blue-200 hover:bg-blue-50">
+                                <button type="button" onClick={() => openTab('orders', receipt)} title="View in Orders" className="rounded-md border border-gray-200 bg-white px-2 py-1 font-mono text-[10px] font-semibold text-blue-700 hover:border-blue-200 hover:bg-blue-50">
                                   {receipt}
                                 </button>
                                 {receiptOrder && (
@@ -823,9 +894,9 @@ export default function AdminDashboard({
                           onClick={async () => {
                             try {
                               await onSupportMessageRead?.(thread.threadId);
-                              setNotice('Support conversation marked as read.');
+                              notify('Support conversation marked as read.');
                             } catch (error) {
-                              setNotice(error.message);
+                              notifyError(error.message);
                             }
                           }}
                           className="shrink-0 rounded-md border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
@@ -1067,7 +1138,7 @@ function OrderTable({ orders, onStatusChange, onTrackOrder }) {
               <td className="px-5 py-3.5 text-gray-500">{order.payment}</td>
               <td className="px-5 py-3.5 font-semibold text-gray-900">{formatPeso(order.total)}</td>
               <td className="px-5 py-3.5">
-                <select value={order.status} onChange={(event) => onStatusChange(order.id, event.target.value)} disabled={order.status === 'Cancelled' || !isOrderFulfillable(order)} aria-label={`Status for order ${order.id}`} className={`rounded-full border px-2 py-1 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-70 ${STATUS_STYLES[order.status] || 'border-gray-200 bg-white text-gray-600'}`}>
+                <select value={order.status} onChange={(event) => onStatusChange(order.id, event.target.value)} disabled={isFinalOrderStatus(order.status) || !isOrderFulfillable(order)} aria-label={`Status for order ${order.id}`} className={`rounded-full border px-2 py-1 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-70 ${STATUS_STYLES[order.status] || 'border-gray-200 bg-white text-gray-600'}`}>
                   {['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled'].map((status) => <option key={status} value={status}>{status}</option>)}
                 </select>
               </td>
