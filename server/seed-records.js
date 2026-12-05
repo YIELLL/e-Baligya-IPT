@@ -105,8 +105,18 @@ async function ensureUser(trx, { email, previousEmails = [], legacyNames = [], r
   return user;
 }
 
+async function hasPresentationRecords() {
+  const order = await db('orders').where('id', 'like', 'demo-order-%').first();
+  const seller = await db('users')
+    .whereIn('email', Object.values(regionLoginNames).map((loginName) => `${loginName}@gmail.com`))
+    .first();
+  return Boolean(order && seller);
+}
+
 async function run() {
   await initializeDatabase();
+  // Reseeding resets seeded passwords and seller details, so automatic runs only fill a gap.
+  if (process.argv.includes('--if-missing') && await hasPresentationRecords()) return;
   const customerPasswordHash = await bcrypt.hash(CUSTOMER_PASSWORD, 12);
   const now = new Date();
   const endDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));

@@ -42,6 +42,9 @@ if not exist ".env" (
     copy ".env.example" ".env" >nul || goto :failed
 )
 
+rem Adds the demo accounts and orders the first time. A seeded database is left as it is.
+call npm run --silent seed:records -- --if-missing || echo Could not add the demo records, starting without them.
+
 echo Starting E-Baligya. Run stop.bat or close this window to shut it down.
 call npm run dev || goto :failed
 exit /b 0

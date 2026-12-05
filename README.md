@@ -4,7 +4,7 @@ E-Baligya is a school-project marketplace with a React storefront, Express API, 
 
 ## Run locally (Windows)
 
-With Node.js 20 or newer installed, double-click `start.bat` to run the website and API. It installs dependencies when needed, creates `.env` from `.env.example` if there is none, and opens `http://localhost:5173`. Double-click `stop.bat`, or close the server window, to shut both down.
+With Node.js 20 or newer installed, double-click `start.bat` to run the website and API. It installs dependencies when needed, creates `.env` from `.env.example` if there is none, adds the [demo accounts and records](#generated-presentation-records) on the first run, and opens `http://localhost:5173`. Double-click `stop.bat`, or close the server window, to shut both down.
 
 To set it up by hand instead:
 
@@ -42,7 +42,7 @@ New orders automatically appear in the administrator and relevant seller console
 
 ## Generated presentation records
 
-Run this from the project folder to add generated marketplace activity to the local SQLite database:
+`start.bat` adds generated marketplace activity to the local SQLite database the first time it runs, and leaves an already seeded database unchanged. To add it by hand, or to move the 30-day window up to today, run this from the project folder. Running it again resets the seeded accounts' passwords and the seeded sellers' store details.
 
 ```powershell
 npm run seed:records
