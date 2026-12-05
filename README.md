@@ -4,6 +4,10 @@ E-Baligya is a school-project marketplace with a React storefront, Express API, 
 
 ## Run locally (Windows)
 
+With Node.js 20 or newer installed, double-click `start.bat` to run the website and API. It installs dependencies when needed, creates `.env` from `.env.example` if there is none, and opens `http://localhost:5173`. Double-click `stop.bat`, or close the server window, to shut both down.
+
+To set it up by hand instead:
+
 1. Install Node.js 20 or newer.
 2. Install dependencies:
 
