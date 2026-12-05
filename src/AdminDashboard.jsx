@@ -69,6 +69,7 @@ export default function AdminDashboard({
   const [refreshing, setRefreshing] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [readNotificationIds, setReadNotificationIds] = useState([]);
+  const [newOrderNotifications, setNewOrderNotifications] = useState([]);
   const [statusNotifications, setStatusNotifications] = useState([]);
   const [readStatusNotificationIds, setReadStatusNotificationIds] = useState([]);
   const previousOrderIds = useRef(new Set(orders.map((order) => order.id)));
@@ -92,6 +93,10 @@ export default function AdminDashboard({
     previousOrderIds.current = new Set(orders.map((order) => order.id));
     if (newOrders.length) {
       setNotice(`${newOrders.length} new order${newOrders.length === 1 ? '' : 's'} received.`);
+      setNewOrderNotifications((current) => [
+        ...current,
+        ...newOrders.filter((order) => !current.some((item) => item.id === order.id))
+      ].slice(-10));
     }
   }, [orders]);
 
@@ -103,14 +108,13 @@ export default function AdminDashboard({
     );
   }, [orders, query]);
   const notificationOrders = orders.slice(0, 5);
-  const pendingOrderCount = orders.filter((order) => order.status === 'Pending').length;
-  const unreadNotificationCount = orders.filter((order) =>
-    order.status === 'Pending' && !readNotificationIds.includes(order.id)
+  const unreadNotificationCount = newOrderNotifications.filter((order) =>
+    !readNotificationIds.includes(order.id)
   ).length + statusNotifications.filter((notification) =>
     !readStatusNotificationIds.includes(notification.id)
   ).length;
   const supportUnreadCount = supportMessages.filter((message) =>
-    message.senderRole === 'customer' && !message.readAt
+    ['customer', 'seller'].includes(message.senderRole) && !message.readAt
   ).length;
 
   const filteredProducts = useMemo(() => {
@@ -374,7 +378,7 @@ export default function AdminDashboard({
               <i className={`fa-solid fa-${icon} w-4 text-center ${activeTab === key ? 'text-blue-200' : 'text-gray-500'}`}></i>
               {label}
               {key === 'support' && supportUnreadCount > 0 && (
-                <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[10px] font-bold text-white">{supportUnreadCount}</span>
+                <span className="ml-auto rounded-full bg-blue-500 px-2 py-0.5 text-[10px] font-bold text-white">{supportUnreadCount}</span>
               )}
             </button>
           ))}
@@ -418,7 +422,7 @@ export default function AdminDashboard({
                   if (opening) {
                     setReadNotificationIds((ids) => Array.from(new Set([
                       ...ids,
-                      ...orders.filter((order) => order.status === 'Pending').map((order) => order.id)
+                      ...newOrderNotifications.map((order) => order.id)
                     ])));
                     setReadStatusNotificationIds((ids) => Array.from(new Set([
                       ...ids,
@@ -443,12 +447,38 @@ export default function AdminDashboard({
                   <div className="border-b border-gray-100 px-4 py-3">
                     <h2 className="text-sm font-semibold text-gray-900">Notifications</h2>
                     <p className="mt-0.5 text-[11px] text-gray-500">
-                      {pendingOrderCount > 0
-                        ? `${pendingOrderCount} order${pendingOrderCount === 1 ? '' : 's'} need attention`
+                      {newOrderNotifications.length > 0
+                        ? `${newOrderNotifications.length} new order${newOrderNotifications.length === 1 ? '' : 's'} received`
                         : statusNotifications.length > 0 ? 'Order status updates' : 'Recent order activity'}
                     </p>
                   </div>
                   <div className="max-h-80 overflow-y-auto">
+                    {newOrderNotifications.length ? newOrderNotifications.slice().reverse().map((order) => (
+                      <button
+                        key={`new-${order.id}`}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('orders');
+                          setQuery(order.id);
+                          setNotificationsOpen(false);
+                        }}
+                        className="flex w-full items-start gap-3 border-b border-gray-100 bg-blue-50/40 px-4 py-3 text-left hover:bg-blue-50"
+                      >
+                        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700">
+                          <i className="fa-solid fa-bag-shopping" aria-hidden="true"></i>
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-xs font-semibold text-gray-900">
+                            {readNotificationIds.includes(order.id) ? 'Order placed' : 'New order placed'}
+                          </span>
+                          <span className="mt-0.5 block truncate text-[11px] text-gray-600">
+                            {order.orderNumber || order.id} · {order.customer || 'Customer'} · {formatPeso(order.total || 0)}
+                          </span>
+                          <span className="mt-1 block text-[10px] text-gray-400">{order.date}</span>
+                        </span>
+                        {!readNotificationIds.includes(order.id) && <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-blue-600" aria-label="Unread" />}
+                      </button>
+                    )) : null}
                     {statusNotifications.map((notification) => {
                       const order = orders.find((item) => item.id === notification.orderId);
                       return (
@@ -475,7 +505,7 @@ export default function AdminDashboard({
                         <i className="fa-solid fa-chevron-right mt-2 text-[10px] text-gray-400" aria-hidden="true"></i>
                       </button>
                     );})}
-                    {notificationOrders.length ? notificationOrders.map((order) => (
+                    {!newOrderNotifications.length && notificationOrders.length ? notificationOrders.map((order) => (
                       <button
                         key={order.id}
                         type="button"
@@ -491,14 +521,14 @@ export default function AdminDashboard({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-xs font-semibold text-gray-900">
-                            {order.status === 'Pending' ? 'New order needs processing' : `Order ${order.status.toLowerCase()}`}
+                            {order.status === 'Pending' ? 'Pending order needs processing' : `Order ${order.status.toLowerCase()}`}
                           </span>
                           <span className="mt-0.5 block truncate text-[11px] text-gray-500">{order.id} · {order.customer}</span>
                           <span className="mt-1 block text-[10px] text-gray-400">{order.date}</span>
                         </span>
                         <i className="fa-solid fa-chevron-right mt-2 text-[10px] text-gray-400" aria-hidden="true"></i>
                       </button>
-                    )) : !statusNotifications.length && (
+                    )) : !newOrderNotifications.length && !statusNotifications.length && (
                       <p className="px-4 py-6 text-center text-xs text-gray-500">No orders to show yet.</p>
                     )}
                   </div>
@@ -759,28 +789,32 @@ export default function AdminDashboard({
             <section className="overflow-hidden rounded-lg border border-gray-200 bg-white">
               <div className="flex flex-col gap-2 border-b border-gray-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <h2 className="text-sm font-semibold text-gray-900">Customer support inbox</h2>
+                  <h2 className="text-sm font-semibold text-gray-900">Support and seller inbox</h2>
                   <p className="mt-0.5 text-xs text-gray-400">{supportThreads.length} conversations · {supportUnreadCount} unread</p>
                 </div>
               </div>
               <div className="divide-y divide-gray-100">
                 {filteredSupportThreads.map((thread) => {
-                  const customerMessage = thread.messages.find((message) => message.senderRole === 'customer');
-                  const canReply = Boolean(customerMessage?.senderUserId);
+                  const requesterMessage = thread.messages.find((message) => ['customer', 'seller'].includes(message.senderRole));
+                  const requesterRole = requesterMessage?.senderRole || 'customer';
+                  const canReply = Boolean(requesterMessage?.senderUserId);
                   return (
                   <article key={thread.threadId} className="p-5">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-semibold text-gray-900">{customerMessage?.senderName || 'Customer'}</h3>
+                          <h3 className="text-sm font-semibold text-gray-900">{requesterMessage?.senderName || 'Customer'}</h3>
+                          <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                            {requesterRole === 'seller' ? 'Seller' : 'Customer'}
+                          </span>
                           <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${thread.unreadCount ? 'bg-blue-50 text-blue-700' : 'bg-gray-100 text-gray-500'}`}>
                             {thread.unreadCount ? `${thread.unreadCount} new` : 'Read'}
                           </span>
                         </div>
-                        <p className="mt-1 break-all text-xs text-blue-700">{customerMessage?.senderEmail}</p>
+                        <p className="mt-1 break-all text-xs text-blue-700">{requesterMessage?.senderEmail}</p>
                         <p className="mt-1 text-[10px] text-gray-400">
                           {new Date(thread.lastMessage.createdAt).toLocaleString()}
-                          {customerMessage?.orderReference ? ` · Order ${customerMessage.orderReference}` : ''}
+                          {requesterMessage?.orderReference ? ` · Order ${requesterMessage.orderReference}` : ''}
                         </p>
                       </div>
                       {thread.unreadCount > 0 && (
@@ -820,23 +854,23 @@ export default function AdminDashboard({
                           rows={2}
                           value={supportReplyDrafts[thread.threadId] || ''}
                           onChange={(event) => setSupportReplyDrafts((drafts) => ({ ...drafts, [thread.threadId]: event.target.value }))}
-                          placeholder="Write a reply to this customer..."
-                          className="min-w-0 flex-1 rounded-md border border-gray-200 px-3 py-2 text-xs text-gray-900 focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                          placeholder={`Write a reply to this ${requesterRole}...`}
+                          className="min-w-0 flex-1 rounded-md border border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
                         />
                         <button type="submit" disabled={Boolean(sendingSupportReply) || !(supportReplyDrafts[thread.threadId] || '').trim()} className="self-end rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
                           {sendingSupportReply === thread.threadId ? 'Sending...' : 'Reply'}
                         </button>
                       </form>
                     ) : (
-                      <p className="mt-3 rounded-md border border-amber-100 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                        This request came from a guest account. In-app replies require a registered customer; email replies are not configured.
+                      <p className="mt-3 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600">
+                        This request came from a guest account. In-app replies require a registered account; email replies are not configured.
                       </p>
                     )}
                   </article>
                 );})}
                 {!filteredSupportThreads.length && (
                   <div className="py-12 text-center text-sm text-gray-400">
-                    {supportMessages.length ? 'No messages match your search.' : 'No customer support messages yet.'}
+                    {supportMessages.length ? 'No messages match your search.' : 'No support or seller messages yet.'}
                   </div>
                 )}
               </div>

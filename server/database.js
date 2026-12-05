@@ -34,12 +34,38 @@ export async function initializeDatabase() {
       table.string('id', 36).primary();
       table.string('email', 254).notNullable().unique();
       table.string('name', 160).notNullable();
+      table.string('first_name', 80).notNullable().defaultTo('');
+      table.string('last_name', 80).notNullable().defaultTo('');
       table.string('phone', 40).notNullable().defaultTo('');
+      table.string('profile_image', 80).notNullable().defaultTo('');
       table.string('password_hash', 100).notNullable();
       table.string('role', 20).notNullable().defaultTo('customer');
       table.string('created_at', 40).notNullable();
       table.string('updated_at', 40).notNullable();
     });
+  }
+  if (!(await db.schema.hasColumn('users', 'profile_image'))) {
+    await db.schema.alterTable('users', (table) => {
+      table.string('profile_image', 80).notNullable().defaultTo('');
+    });
+  }
+  if (!(await db.schema.hasColumn('users', 'first_name'))) {
+    await db.schema.alterTable('users', (table) => {
+      table.string('first_name', 80).notNullable().defaultTo('');
+    });
+  }
+  if (!(await db.schema.hasColumn('users', 'last_name'))) {
+    await db.schema.alterTable('users', (table) => {
+      table.string('last_name', 80).notNullable().defaultTo('');
+    });
+  }
+  const usersWithoutSplitNames = await db('users')
+    .where((builder) => builder.whereNull('first_name').orWhere('first_name', '').orWhereNull('last_name').orWhere('last_name', ''));
+  for (const user of usersWithoutSplitNames) {
+    const parts = String(user.name || '').trim().split(/\s+/);
+    const firstName = user.first_name || parts.shift() || '';
+    const lastName = user.last_name || parts.join(' ') || '';
+    await db('users').where({ id: user.id }).update({ first_name: firstName, last_name: lastName });
   }
 
   if (!(await db.schema.hasTable('seller_profiles'))) {

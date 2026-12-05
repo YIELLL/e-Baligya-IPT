@@ -60,7 +60,8 @@ const SELLER_NAV_ITEMS = [
   ['overview', 'chart-line', 'Overview'],
   ['products', 'boxes-stacked', 'Products'],
   ['orders', 'receipt', 'Orders'],
-  ['messages', 'comments', 'Customer messages']
+  ['messages', 'comments', 'Customer messages'],
+  ['admin', 'headset', 'Admin messages']
 ];
 
 const fieldClassName = 'mt-1 w-full rounded-md border border-gray-200 bg-white px-3 py-2.5 text-sm font-normal text-gray-900 focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100';
@@ -70,8 +71,11 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
   const [products, setProducts] = useState([]);
   const [orders, setOrders] = useState([]);
   const [messages, setMessages] = useState([]);
+  const [adminMessages, setAdminMessages] = useState([]);
   const [messageReplyDrafts, setMessageReplyDrafts] = useState({});
+  const [adminMessageDraft, setAdminMessageDraft] = useState('');
   const [sendingMessageThreadId, setSendingMessageThreadId] = useState('');
+  const [sendingAdminMessage, setSendingAdminMessage] = useState('');
   const [form, setForm] = useState(initialProduct);
   const [loading, setLoading] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(true);
@@ -121,6 +125,8 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
     };
   }, [orders, products]);
   const messageThreads = useMemo(() => groupMessageThreads(messages, 'seller'), [messages]);
+  const adminMessageThreads = useMemo(() => groupMessageThreads(adminMessages, 'seller'), [adminMessages]);
+  const adminUnreadCount = adminMessageThreads.reduce((count, thread) => count + thread.unreadCount, 0);
 
   const updateSellerOrders = (nextOrders) => {
     const newOrders = orderFeedInitialized.current
@@ -138,8 +144,12 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
     setLoadingMessages(true);
     setMessageError('');
     try {
-      const messagePayload = await apiRequest('/seller/messages');
+      const [messagePayload, adminMessagePayload] = await Promise.all([
+        apiRequest('/seller/messages'),
+        apiRequest('/seller/support/messages')
+      ]);
       setMessages(messagePayload.messages || []);
+      setAdminMessages(adminMessagePayload.messages || []);
     } catch (requestError) {
       setMessageError(requestError.message);
     } finally {
@@ -197,6 +207,24 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
   }, []);
 
   useEffect(() => {
+    if (activeTab !== 'admin') return undefined;
+    let active = true;
+    const refreshAdminMessages = async () => {
+      try {
+        const payload = await apiRequest('/seller/support/messages');
+        if (active) setAdminMessages(payload.messages || []);
+      } catch (requestError) {
+        if (active) setMessageError(requestError.message);
+      }
+    };
+    const intervalId = window.setInterval(refreshAdminMessages, 10_000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [activeTab]);
+
+  useEffect(() => {
     if (!imageFile) {
       setImagePreview('');
       return undefined;
@@ -237,6 +265,44 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
       setMessageError(requestError.message);
     } finally {
       setSendingMessageThreadId('');
+    }
+  };
+
+  const markAdminThreadAsRead = async (threadId) => {
+    setMessageError('');
+    try {
+      const { readAt } = await apiRequest(`/seller/support/messages/${encodeURIComponent(threadId)}/read`, { method: 'PATCH' });
+      setAdminMessages((current) => current.map((item) =>
+        item.threadId === threadId && item.senderRole === 'admin' ? { ...item, readAt } : item
+      ));
+    } catch (requestError) {
+      setMessageError(requestError.message);
+    }
+  };
+
+  const sendAdminMessage = async (event, threadId = '') => {
+    event.preventDefault();
+    const text = threadId
+      ? (messageReplyDrafts[`admin:${threadId}`] || '').trim()
+      : adminMessageDraft.trim();
+    if (!text || sendingAdminMessage) return;
+    setSendingAdminMessage(threadId || 'new');
+    setMessageError('');
+    try {
+      const endpoint = threadId
+        ? `/seller/support/messages/${encodeURIComponent(threadId)}/replies`
+        : '/seller/support/messages';
+      const { message } = await apiRequest(endpoint, { method: 'POST', body: { message: text } });
+      setAdminMessages((current) => [...current, message]);
+      if (threadId) {
+        setMessageReplyDrafts((drafts) => ({ ...drafts, [`admin:${threadId}`]: '' }));
+      } else {
+        setAdminMessageDraft('');
+      }
+    } catch (requestError) {
+      setMessageError(requestError.message);
+    } finally {
+      setSendingAdminMessage('');
     }
   };
 
@@ -359,6 +425,9 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                   {messageThreads.reduce((count, thread) => count + thread.unreadCount, 0)}
                 </span>
               )}
+              {key === 'admin' && adminUnreadCount > 0 && (
+                <span className="ml-auto rounded-full bg-blue-500 px-2 py-0.5 text-[10px] font-bold text-white">{adminUnreadCount}</span>
+              )}
               {key === 'orders' && newOrderNotice && (
                 <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[10px] font-bold text-white">{newOrderNotice.count}</span>
               )}
@@ -425,6 +494,9 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                 <span className="rounded-full bg-red-500 px-1.5 py-0.5 text-[9px] font-bold text-white">
                   {messageThreads.reduce((count, thread) => count + thread.unreadCount, 0)}
                 </span>
+              )}
+              {key === 'admin' && adminUnreadCount > 0 && (
+                <span className="rounded-full bg-blue-500 px-1.5 py-0.5 text-[9px] font-bold text-white">{adminUnreadCount}</span>
               )}
               {key === 'orders' && newOrderNotice && (
                 <span className="rounded-full bg-red-500 px-1.5 py-0.5 text-[9px] font-bold text-white">{newOrderNotice.count}</span>
@@ -712,6 +784,7 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                               Mark as read
                             </button>
                           )}
+
                         </div>
                       </div>
                       <div className="mt-4 max-h-80 space-y-3 overflow-y-auto rounded-lg bg-gray-50 p-3">
@@ -744,6 +817,83 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                   );})}
                 </div>
               ) : <p className="p-5 text-sm text-gray-500">No customer messages yet. Product inquiries will appear here.</p>}
+            </section>
+          )}
+
+          {activeTab === 'admin' && (
+            <section className="overflow-hidden rounded-lg border border-gray-200 bg-white">
+              <div className="border-b border-gray-100 px-5 py-4">
+                <h2 className="text-sm font-semibold text-gray-900">Message the administrator</h2>
+                <p className="mt-1 text-xs text-gray-500">Ask for help with your seller account, listings, or orders. Replies appear here.</p>
+              </div>
+              {messageError && <p role="alert" className="m-4 rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-700">{messageError}</p>}
+              {loadingMessages ? (
+                <p className="p-5 text-sm text-gray-500">Loading messages...</p>
+              ) : adminMessageThreads.length ? (
+                <div className="divide-y divide-gray-100">
+                  {adminMessageThreads.map((thread) => (
+                    <article key={thread.threadId} className="p-5">
+                      <div className="mb-3 flex items-center justify-between gap-3">
+                        <div>
+                          <h3 className="text-sm font-semibold text-gray-900">Administrator conversation</h3>
+                          <p className="mt-1 text-xs text-gray-500">{thread.messages.length} messages</p>
+                        </div>
+                        {thread.unreadCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => markAdminThreadAsRead(thread.threadId)}
+                            className="rounded-md border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                          >
+                            Mark as read
+                          </button>
+                        )}
+                      </div>
+                      <div className="max-h-80 space-y-3 overflow-y-auto rounded-lg bg-gray-50 p-3">
+                        {thread.messages.map((message) => (
+                          <div key={message.id} className={`flex ${message.senderRole === 'seller' ? 'justify-end' : 'justify-start'}`}>
+                            <div className={`max-w-[85%] rounded-lg px-3 py-2 ${message.senderRole === 'seller' ? 'bg-blue-700 text-white' : 'border border-gray-200 bg-white text-gray-700'}`}>
+                              <p className={`mb-1 text-[10px] font-semibold ${message.senderRole === 'seller' ? 'text-blue-100' : 'text-gray-500'}`}>
+                                {message.senderRole === 'seller' ? 'You' : 'Administrator'} · {formatDate(message.createdAt)}
+                              </p>
+                              <p className="whitespace-pre-wrap break-words text-xs leading-relaxed">{message.message}</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      <form onSubmit={(event) => sendAdminMessage(event, thread.threadId)} className="mt-3 flex flex-col gap-2 sm:flex-row">
+                        <textarea
+                          required
+                          maxLength={2000}
+                          rows={2}
+                          value={messageReplyDrafts[`admin:${thread.threadId}`] || ''}
+                          onChange={(event) => setMessageReplyDrafts((drafts) => ({ ...drafts, [`admin:${thread.threadId}`]: event.target.value }))}
+                          placeholder="Write a message to the administrator..."
+                          className="min-w-0 flex-1 rounded-md border border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                        />
+                        <button type="submit" disabled={Boolean(sendingAdminMessage) || !(messageReplyDrafts[`admin:${thread.threadId}`] || '').trim()} className="self-end rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
+                          {sendingAdminMessage === thread.threadId ? 'Sending...' : 'Reply'}
+                        </button>
+                      </form>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <form onSubmit={(event) => sendAdminMessage(event)} className="space-y-3 p-5">
+                  <p className="text-xs text-gray-600">Start a conversation with the marketplace administrator.</p>
+                  <textarea
+                    required
+                    maxLength={2000}
+                    rows={4}
+                    value={adminMessageDraft}
+                    onChange={(event) => setAdminMessageDraft(event.target.value)}
+                    placeholder="How can the administrator help?"
+                    className="w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                  />
+                  <button type="submit" disabled={sendingAdminMessage === 'new' || !adminMessageDraft.trim()} className="rounded-md bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
+                    {sendingAdminMessage === 'new' ? 'Sending...' : 'Send to administrator'}
+                  </button>
+                </form>
+              )}
             </section>
           )}
         </main>

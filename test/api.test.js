@@ -610,11 +610,12 @@ test('customers can place demo orders without a payment provider', async () => {
   assert.equal(publicSellerProduct.barangay, 'Downtown');
 
   const sellerProducts = await request('/seller/products', { cookie: sellerRegistration.cookie });
-  assert.equal(sellerProducts.body.products.length, 1);
-  assert.equal(sellerProducts.body.products[0].id, productCreation.body.product.id);
-  assert.equal(sellerProducts.body.products[0].region, 'Region VIII');
-  assert.equal(sellerProducts.body.products[0].island, 'Visayas');
-  assert.equal(sellerProducts.body.products[0].province, 'Leyte');
+  const sellerCreatedProduct = sellerProducts.body.products.find((item) => item.id === productCreation.body.product.id);
+  assert.ok(sellerCreatedProduct);
+  assert.ok(sellerProducts.body.products.some((item) => item.region === 'Region VIII'));
+  assert.equal(sellerCreatedProduct.region, 'Region VIII');
+  assert.equal(sellerCreatedProduct.island, 'Visayas');
+  assert.equal(sellerCreatedProduct.province, 'Leyte');
   const sellerOrders = await request('/seller/orders', { cookie: sellerRegistration.cookie });
   assert.deepEqual(sellerOrders.body.orders, []);
 
@@ -836,6 +837,54 @@ test('customers can place demo orders without a payment provider', async () => {
   const sellerThreadAfterCustomerReply = await request('/seller/messages', { cookie: sellerRegistration.cookie });
   assert.equal(sellerThreadAfterCustomerReply.body.messages.length, 3);
   assert.equal(sellerThreadAfterCustomerReply.body.unreadCount, 1);
+
+  const sellerAdminConversation = await request('/seller/support/messages', {
+    method: 'POST',
+    cookie: sellerRegistration.cookie,
+    body: { message: 'I need help updating my store information.' }
+  });
+  assert.equal(sellerAdminConversation.response.status, 201);
+  assert.equal(sellerAdminConversation.body.message.senderRole, 'seller');
+  const adminInboxWithSellerMessage = await request('/admin/support/messages', { cookie: adminLogin.cookie });
+  assert.ok(adminInboxWithSellerMessage.body.messages.some((message) =>
+    message.threadId === sellerAdminConversation.body.message.threadId && message.senderRole === 'seller'
+  ));
+  const adminReplyToSeller = await request(
+    `/admin/support/messages/${sellerAdminConversation.body.message.threadId}/replies`,
+    { method: 'POST', cookie: adminLogin.cookie, body: { message: 'I can help with that.' } }
+  );
+  assert.equal(adminReplyToSeller.response.status, 201);
+  assert.equal(adminReplyToSeller.body.message.senderRole, 'admin');
+  const sellerInboxWithAdminReply = await request('/seller/support/messages', { cookie: sellerRegistration.cookie });
+  assert.equal(sellerInboxWithAdminReply.body.messages.length, 2);
+  assert.equal(sellerInboxWithAdminReply.body.unreadCount, 1);
+  const sellerAdminRead = await request(
+    `/seller/support/messages/${sellerAdminConversation.body.message.threadId}/read`,
+    { method: 'PATCH', cookie: sellerRegistration.cookie }
+  );
+  assert.equal(sellerAdminRead.response.status, 200);
+  const sellerAdminReply = await request(
+    `/seller/support/messages/${sellerAdminConversation.body.message.threadId}/replies`,
+    { method: 'POST', cookie: sellerRegistration.cookie, body: { message: 'Thank you.' } }
+  );
+  assert.equal(sellerAdminReply.response.status, 201);
+  const adminInboxAfterSellerReply = await request('/admin/support/messages', { cookie: adminLogin.cookie });
+  assert.ok(adminInboxAfterSellerReply.body.messages.some((message) => message.message === 'Thank you.'));
+
+  const linkedRegionalProduct = await db('products')
+    .where({ region: 'Region VIII', status: 'active', seller_user_id: sellerRegistration.body.user.id })
+    .first();
+  assert.ok(linkedRegionalProduct);
+  await db('products').where({ id: linkedRegionalProduct.id }).update({ seller_user_id: null });
+  const regionalCatalogInquiry = await request('/messages', {
+    method: 'POST',
+    cookie: registration.cookie,
+    body: { productId: linkedRegionalProduct.id, message: 'Can you tell me more about this item?' }
+  });
+  assert.equal(regionalCatalogInquiry.response.status, 201);
+  assert.equal(regionalCatalogInquiry.body.message.senderRole, 'customer');
+  const reassignedRegionalProduct = await db('products').where({ id: linkedRegionalProduct.id }).first();
+  assert.equal(reassignedRegionalProduct.seller_user_id, sellerRegistration.body.user.id);
 
   const sellerEdit = {
     name: 'Corrected Test Seller',

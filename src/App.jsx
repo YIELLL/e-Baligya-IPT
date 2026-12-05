@@ -505,6 +505,8 @@ function App() {
   const guestUser = {
     isLoggedIn: false,
     name: 'Account',
+    firstName: '',
+    lastName: '',
     email: '',
     phone: '',
     address: '',
@@ -517,6 +519,8 @@ function App() {
   const [currentUser, setCurrentUser] = useState(guestUser);
   const [profileDraft, setProfileDraft] = useState(guestUser);
   const [profileEdit, setProfileEdit] = useState(false);
+  const [profilePhotoFile, setProfilePhotoFile] = useState(null);
+  const [profilePhotoPreview, setProfilePhotoPreview] = useState('');
   const [addressFormOpen, setAddressFormOpen] = useState(false);
   const [editingAddressId, setEditingAddressId] = useState(null);
   const [addressDraft, setAddressDraft] = useState({ label: '', name: '', phone: '', email: '', address: '', barangay: '', city: '', province: '', isDefault: false });
@@ -1460,7 +1464,7 @@ function App() {
       });
       setModal('');
       setView('orders');
-      notify(`Order ${order.orderNumber} recorded with ${PAYMENT_METHOD_LABELS[paymentMethodPreference]} selected.`, 'success');
+      notify(`Order placed successfully! Order ${order.orderNumber} is awaiting processing. ${PAYMENT_METHOD_LABELS[paymentMethodPreference]} selected.`, 'success');
     } catch (error) {
       setCheckoutAddressError(error.message);
     } finally {
@@ -1514,7 +1518,8 @@ function App() {
           return;
         }
         const registrationDetails = {
-          name: String(formData.get('name') || '').trim(),
+          firstName: String(formData.get('firstName') || '').trim(),
+          lastName: String(formData.get('lastName') || '').trim(),
           phone: String(formData.get('phone') || '').trim(),
           email,
           password,
@@ -1616,14 +1621,34 @@ function App() {
 
   const saveProfile = (event) => {
     event.preventDefault();
+    if (!isValidEmail(profileDraft.email)) {
+      notify('Enter a valid email address.', 'error');
+      return;
+    }
+    if (!String(profileDraft.firstName || '').trim() || !String(profileDraft.lastName || '').trim()) {
+      notify('Enter your first name and last name.', 'error');
+      return;
+    }
+    if (!isValidPhilippinePhone(profileDraft.phone)) {
+      notify('Enter a valid Philippine mobile number.', 'error');
+      return;
+    }
+    const profileForm = new FormData();
+    profileForm.append('firstName', profileDraft.firstName);
+    profileForm.append('lastName', profileDraft.lastName);
+    profileForm.append('phone', profileDraft.phone);
+    profileForm.append('email', profileDraft.email);
+    if (profilePhotoFile) profileForm.append('profilePhoto', profilePhotoFile);
     apiRequest('/auth/profile', {
       method: 'PATCH',
-      body: { name: profileDraft.name, phone: profileDraft.phone }
+      body: profileForm
     }).then(({ user }) => {
       const nextUser = { ...currentUser, ...user, isLoggedIn: true };
       setCurrentUser(nextUser);
       setProfileDraft(nextUser);
       setProfileEdit(false);
+      setProfilePhotoFile(null);
+      setProfilePhotoPreview('');
       setModal('');
       notify('Profile updated successfully.', 'success');
     }).catch((error) => notify(error.message, 'error'));
@@ -2061,12 +2086,12 @@ function App() {
           Marketplace server unavailable: {apiError}
         </div>
       )}
-      <header className="sticky top-0 z-40 border-b border-gray-200 bg-white">
+      <header className="sticky top-0 z-40 border-b border-gray-800 bg-gray-950">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           <button type="button" onClick={resetFilters} className="flex shrink-0 items-center gap-2.5 text-left">
             <PhilippineSun className="h-7 w-7 shrink-0" />
             <span>
-              <span className="block font-serif text-xl font-bold tracking-tight text-gray-900">E-Baligya</span>
+              <span className="block font-serif text-xl font-bold tracking-tight text-white">E-Baligya</span>
               <span className="hidden text-2xs font-medium text-gray-400 sm:block">Philippine Pasalubong Marketplace</span>
             </span>
           </button>
@@ -2082,10 +2107,10 @@ function App() {
               }}
               placeholder="Search delicacies, makers, regions..."
               aria-label="Search delicacies"
-              className="w-full rounded-md border border-gray-200 bg-gray-50 py-2 pl-9 pr-9 text-sm text-gray-900 placeholder:text-gray-400 transition focus:bg-white focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
+              className="w-full rounded-md border border-gray-700 bg-gray-900 py-2 pl-9 pr-9 text-sm text-gray-100 placeholder:text-gray-500 transition focus:border-blue-500 focus:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-900"
             />
             {query && (
-              <button type="button" onClick={() => setQuery('')} aria-label="Clear search" className="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-gray-600">
+              <button type="button" onClick={() => setQuery('')} aria-label="Clear search" className="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-white">
                 <i className="fa-solid fa-xmark text-sm" aria-hidden="true"></i>
               </button>
             )}
@@ -2093,7 +2118,7 @@ function App() {
 
           <div className="flex items-center gap-2">
             <div className="relative" ref={regionMenuRef}>
-              <button type="button" onClick={() => setRegionMenuOpen((open) => !open)} className="flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 transition hover:border-gray-300 hover:bg-gray-50">
+              <button type="button" onClick={() => setRegionMenuOpen((open) => !open)} className="flex items-center gap-1.5 rounded-md border border-gray-700 bg-gray-950 px-3 py-2 text-sm font-medium text-gray-200 transition hover:border-gray-600 hover:bg-gray-900">
                 <i className="fa-solid fa-map-location-dot text-gray-400" aria-hidden="true"></i>
                 <span className="hidden sm:inline">{region === 'ALL' ? '17 Regions' : region}</span>
                 <i className="fa-solid fa-chevron-down text-xs text-gray-400" aria-hidden="true"></i>
@@ -2127,16 +2152,16 @@ function App() {
                 </div>
               )}
             </div>
-            <button type="button" onClick={openOrders} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition ${view === 'orders' ? 'border-blue-700 bg-blue-50 text-blue-700' : 'border-gray-200 text-gray-700 hover:border-gray-300 hover:bg-gray-50'}`}>
+            <button type="button" onClick={openOrders} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition ${view === 'orders' ? 'border-blue-500 bg-blue-950 text-blue-200' : 'border-gray-700 text-gray-200 hover:border-gray-600 hover:bg-gray-900'}`}>
               <i className="fa-solid fa-bag-shopping text-gray-400" aria-hidden="true"></i><span>Orders</span>
             </button>
             {currentUser.isLoggedIn && currentUser.role === 'customer' && (
-              <button type="button" onClick={openCustomerMessages} aria-label={`Messages${customerUnreadCount ? `, ${customerUnreadCount} unread` : ''}`} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition ${view === 'messages' ? 'border-blue-700 bg-blue-50 text-blue-700' : 'border-gray-200 text-gray-700 hover:border-gray-300 hover:bg-gray-50'}`}>
+              <button type="button" onClick={openCustomerMessages} aria-label={`Messages${customerUnreadCount ? `, ${customerUnreadCount} unread` : ''}`} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition ${view === 'messages' ? 'border-blue-500 bg-blue-950 text-blue-200' : 'border-gray-700 text-gray-200 hover:border-gray-600 hover:bg-gray-900'}`}>
                 <i className="fa-solid fa-message text-gray-400" aria-hidden="true"></i><span className="hidden sm:inline">Messages</span>
                 {customerUnreadCount > 0 && <span className="rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-bold text-white">{customerUnreadCount}</span>}
               </button>
             )}
-            <button type="button" onClick={openAccountModal} className="hidden items-center gap-1.5 rounded-md border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 transition hover:border-gray-300 hover:bg-gray-50 sm:flex">
+            <button type="button" onClick={openAccountModal} className="hidden items-center gap-1.5 rounded-md border border-gray-700 px-3 py-2 text-sm font-medium text-gray-200 transition hover:border-gray-600 hover:bg-gray-900 sm:flex">
               <i className="fa-solid fa-user text-gray-400" aria-hidden="true"></i><span>{currentUser.isLoggedIn ? currentUser.name.split(' ')[0] : 'Account'}</span>
             </button>
             <button type="button" onClick={() => setCartOpen(true)} aria-label={`Open basket, ${itemCount} items`} className="relative flex items-center gap-1.5 rounded-md border border-blue-700 bg-blue-700 px-3 py-2 text-sm font-semibold text-white transition hover:bg-blue-800">
@@ -2146,8 +2171,8 @@ function App() {
             </button>
           </div>
         </div>
-        <div className="border-t border-gray-100 px-4 pb-2.5 pt-2 md:hidden">
-          <input type="search" value={query} onChange={(event) => { setQuery(event.target.value); if (view !== 'shop') setView('shop'); }} placeholder="Search delicacies, makers, regions..." aria-label="Search delicacies" className="w-full rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+        <div className="border-t border-gray-800 px-4 pb-2.5 pt-2 md:hidden">
+          <input type="search" value={query} onChange={(event) => { setQuery(event.target.value); if (view !== 'shop') setView('shop'); }} placeholder="Search delicacies, makers, regions..." aria-label="Search delicacies" className="w-full rounded-md border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-gray-100 placeholder:text-gray-500 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-900" />
         </div>
       </header>
 
@@ -2978,9 +3003,13 @@ function App() {
             <div className="space-y-4">
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <div className="flex items-center gap-3 rounded-md bg-white border border-gray-200 p-3">
-                  <span className="flex h-11 w-11 items-center justify-center rounded-full bg-gray-900 text-xs font-semibold text-white">
-                    {currentUser.name.split(' ').slice(0, 2).map((part) => part[0]).join('').slice(0, 2).toUpperCase()}
-                  </span>
+                  {currentUser.profileImage ? (
+                    <img src={currentUser.profileImage} alt="" className="h-11 w-11 rounded-full object-cover" />
+                  ) : (
+                    <span className="flex h-11 w-11 items-center justify-center rounded-full bg-gray-900 text-xs font-semibold text-white">
+                      {currentUser.name.split(' ').slice(0, 2).map((part) => part[0]).join('').slice(0, 2).toUpperCase()}
+                    </span>
+                  )}
                   <div>
                     <p className="text-sm font-semibold text-gray-900">{currentUser.name}</p>
                     <p className="text-[11px] text-gray-500">{currentUser.email}</p>
@@ -2992,14 +3021,18 @@ function App() {
                 <div className="space-y-4">
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="rounded-md border border-gray-200 bg-gray-50 p-3">
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Full name</p>
-                      <p className="mt-1 text-sm font-semibold text-gray-800">{currentUser.name}</p>
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">First name</p>
+                      <p className="mt-1 text-sm font-semibold text-gray-800">{currentUser.firstName || currentUser.name.split(' ')[0] || ''}</p>
+                    </div>
+                    <div className="rounded-md border border-gray-200 bg-gray-50 p-3">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Last name</p>
+                      <p className="mt-1 text-sm font-semibold text-gray-800">{currentUser.lastName || currentUser.name.split(' ').slice(1).join(' ') || ''}</p>
                     </div>
                     <div className="rounded-md border border-gray-200 bg-gray-50 p-3">
                       <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Phone</p>
                       <p className="mt-1 text-sm font-semibold text-gray-800">{currentUser.phone}</p>
                     </div>
-                    <div className="rounded-md border border-gray-200 bg-gray-50 p-3 sm:col-span-2">
+                    <div className="rounded-md border border-gray-200 bg-gray-50 p-3">
                       <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Email</p>
                       <p className="mt-1 text-sm font-semibold text-gray-800">{currentUser.email}</p>
                     </div>
@@ -3079,32 +3112,69 @@ function App() {
                         </form>
                       )}
                     </section>
-                    <div className="rounded-md border border-gray-200 bg-gray-50 p-3 sm:col-span-2">
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Payment preferences</p>
-                      <p className="mt-1 text-sm font-semibold text-gray-800">COD, GCash, and Card can be selected at checkout</p>
-                      <p className="mt-1 text-[10px] text-gray-500">Selections are saved with the order; payment processing is not active.</p>
-                    </div>
                   </div>
 
                   <div className="flex gap-3">
-                    <button type="button" onClick={() => setProfileEdit(true)} className="flex-1 rounded-md bg-blue-700 px-4 py-3 text-xs font-semibold text-white hover:bg-blue-800">Edit profile</button>
+                    <button type="button" onClick={() => { setProfilePhotoFile(null); setProfilePhotoPreview(''); setProfileEdit(true); }} className="flex-1 rounded-md bg-blue-700 px-4 py-3 text-xs font-semibold text-white hover:bg-blue-800">Edit profile</button>
                     <button type="button" onClick={logoutUser} className="flex-1 rounded-md border border-gray-200 px-4 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">Logout</button>
                   </div>
                 </div>
               ) : (
                 <form onSubmit={saveProfile} className="space-y-4">
+                  <div className="flex items-center gap-4 rounded-md border border-gray-200 bg-gray-50 p-3">
+                    {profilePhotoPreview || currentUser.profileImage ? (
+                      <img src={profilePhotoPreview || currentUser.profileImage} alt="Profile preview" className="h-16 w-16 rounded-full object-cover" />
+                    ) : (
+                      <span className="flex h-16 w-16 items-center justify-center rounded-full bg-gray-900 text-sm font-semibold text-white">
+                        {profileDraft.name.split(' ').slice(0, 2).map((part) => part[0]).join('').slice(0, 2).toUpperCase()}
+                      </span>
+                    )}
+                    <label className="cursor-pointer text-[11px] font-semibold text-gray-600">
+                      Profile photo
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="mt-1 block w-full text-xs font-normal text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-white file:px-3 file:py-2 file:text-xs file:font-semibold file:text-gray-700"
+                        onChange={(event) => {
+                          const file = event.target.files?.[0] || null;
+                          if (!file) {
+                            setProfilePhotoFile(null);
+                            setProfilePhotoPreview('');
+                            return;
+                          }
+                          if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+                            notify('Choose a JPG, PNG, or WebP profile photo.', 'error');
+                            event.target.value = '';
+                            return;
+                          }
+                          if (file.size > 5 * 1024 * 1024) {
+                            notify('Profile photos must be 5 MB or smaller.', 'error');
+                            event.target.value = '';
+                            return;
+                          }
+                          setProfilePhotoFile(file);
+                          setProfilePhotoPreview(URL.createObjectURL(file));
+                        }}
+                      />
+                    </label>
+                  </div>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="text-[11px] font-semibold text-gray-600">Full name
-                      <input value={profileDraft.name} onChange={(event) => setProfileDraft((draft) => ({ ...draft, name: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-100" />
+                    <label className="text-[11px] font-semibold text-gray-600">First name
+                      <input required minLength={1} maxLength={80} autoComplete="given-name" value={profileDraft.firstName || ''} onChange={(event) => setProfileDraft((draft) => ({ ...draft, firstName: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-100" />
+                    </label>
+                    <label className="text-[11px] font-semibold text-gray-600">Last name
+                      <input required minLength={1} maxLength={80} autoComplete="family-name" value={profileDraft.lastName || ''} onChange={(event) => setProfileDraft((draft) => ({ ...draft, lastName: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-100" />
                     </label>
                     <label className="text-[11px] font-semibold text-gray-600">Phone number
-                      <input value={profileDraft.phone} onChange={(event) => setProfileDraft((draft) => ({ ...draft, phone: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-100" />
+                      <input required type="tel" autoComplete="tel" value={profileDraft.phone} onChange={(event) => setProfileDraft((draft) => ({ ...draft, phone: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-100" />
                     </label>
-                    <p className="sm:col-span-2 rounded-md bg-gray-50 p-3 text-xs text-gray-500">Account email: <strong className="text-gray-700">{currentUser.email}</strong>. To change it, contact the store administrator.</p>
+                    <label className="text-[11px] font-semibold text-gray-600">Email address
+                      <input required type="email" autoComplete="email" value={profileDraft.email} onChange={(event) => setProfileDraft((draft) => ({ ...draft, email: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-100" />
+                    </label>
                   </div>
 
                   <div className="flex gap-3">
-                    <button type="button" onClick={() => { setProfileEdit(false); setProfileDraft(currentUser); }} className="flex-1 rounded-md border border-gray-200 px-4 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">Cancel</button>
+                    <button type="button" onClick={() => { setProfileEdit(false); setProfileDraft(currentUser); setProfilePhotoFile(null); setProfilePhotoPreview(''); }} className="flex-1 rounded-md border border-gray-200 px-4 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">Cancel</button>
                     <button type="submit" className="flex-1 rounded-md bg-blue-700 px-4 py-3 text-xs font-semibold text-white hover:bg-blue-800">Save changes</button>
                   </div>
                 </form>
@@ -3168,9 +3238,14 @@ function App() {
                         <option value="seller">MSME seller</option>
                       </select>
                     </label>
-                    <label className="block text-xs font-semibold text-gray-700">Full name
-                      <input required name="name" autoComplete="name" placeholder="Your full name" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
-                    </label>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="block text-xs font-semibold text-gray-700">First name
+                        <input required name="firstName" autoComplete="given-name" minLength={1} maxLength={80} placeholder="First name" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+                      </label>
+                      <label className="block text-xs font-semibold text-gray-700">Last name
+                        <input required name="lastName" autoComplete="family-name" minLength={1} maxLength={80} placeholder="Last name" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+                      </label>
+                    </div>
                     <label className="block text-xs font-semibold text-gray-700">Phone number
                       <input required name="phone" type="tel" autoComplete="tel" placeholder="+63 917 123 4567" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
                     </label>

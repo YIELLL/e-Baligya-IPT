@@ -9,12 +9,14 @@ import session from 'express-session';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { db } from './database.js';
+import { assignUnownedRegionalProducts } from './regional-products.js';
 
 const serverDirectory = path.dirname(fileURLToPath(import.meta.url));
 const projectDirectory = path.resolve(serverDirectory, '..');
 const locationCatalog = JSON.parse(await readFile(path.join(serverDirectory, 'philippine-locations.json'), 'utf8'));
 const sellerDocumentsDirectory = path.resolve(projectDirectory, process.env.SELLER_DOCUMENTS_DIR || '../e-baligya-private-data/seller-documents');
 const productImagesDirectory = path.resolve(projectDirectory, process.env.PRODUCT_IMAGES_DIR || '../e-baligya-private-data/product-images');
+const profileImagesDirectory = path.resolve(projectDirectory, process.env.PROFILE_IMAGES_DIR || '../e-baligya-private-data/profile-images');
 const isProduction = process.env.NODE_ENV === 'production';
 const sessionSecret = process.env.SESSION_SECRET || (!isProduction ? randomUUID() : '');
 const appOrigin = process.env.APP_ORIGIN || 'http://localhost:5173';
@@ -53,6 +55,10 @@ const sellerProductImageUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 12, parts: 14 }
 }).single('imageFile');
+const profileImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 6, parts: 7 }
+}).single('profilePhoto');
 
 function parseSellerRegistrationDocuments(req, res, next) {
   sellerDocumentUpload(req, res, (error) => {
@@ -75,6 +81,20 @@ function parseSellerProductImage(req, res, next) {
         ? 'Product images must be 5 MB or smaller.'
         : 'Upload one product image as JPG, PNG, or WebP.';
       return res.status(400).json({ error: message });
+    }
+    next(error);
+  });
+}
+
+function parseProfileImage(req, res, next) {
+  profileImageUpload(req, res, (error) => {
+    if (!error) return next();
+    if (error instanceof multer.MulterError) {
+      return res.status(400).json({
+        error: error.code === 'LIMIT_FILE_SIZE'
+          ? 'Profile photos must be 5 MB or smaller.'
+          : 'Upload one JPG, PNG, or WebP profile photo.'
+      });
     }
     next(error);
   });
@@ -189,11 +209,15 @@ app.use('/api', rateLimit({
 }));
 
 function publicUser(user) {
+  const nameParts = String(user.name || '').trim().split(/\s+/);
   return {
     id: user.id,
     email: user.email,
     name: user.name,
+    firstName: user.first_name || nameParts[0] || '',
+    lastName: user.last_name || nameParts.slice(1).join(' ') || '',
     phone: user.phone,
+    profileImage: user.profile_image ? `/api/profile-images/${user.profile_image}` : '',
     role: user.role,
     sellerStatus: user.seller_status || null,
     sellerProvince: user.seller_province || null,
@@ -396,17 +420,39 @@ app.post('/api/messages', requireUser, requireRole('customer'), async (req, res)
   }
 
   const product = await db('products').where({ id: productId, status: 'active' }).first();
-  if (!product?.seller_user_id) return res.status(404).json({ error: 'The product seller is unavailable.' });
-  const sellerProfile = await db('seller_profiles').where({ user_id: product.seller_user_id }).first();
-  if (!sellerProfile || sellerProfile.status !== 'approved') {
+  if (!product) return res.status(404).json({ error: 'The product is unavailable.' });
+  let sellerUserId = product.seller_user_id;
+  if (!sellerUserId) {
+    const regionalSellers = await db('seller_profiles')
+      .join('users', 'seller_profiles.user_id', 'users.id')
+      .where({ 'seller_profiles.status': 'approved' })
+      .select('seller_profiles.user_id', 'seller_profiles.province', 'seller_profiles.store_name');
+    const regionalSeller = regionalSellers.find((seller) =>
+      sellerLocationForProvince(seller.province)?.region === product.region
+    );
+    if (regionalSeller) {
+      sellerUserId = regionalSeller.user_id;
+      const claimed = await db('products')
+        .where({ id: product.id })
+        .whereNull('seller_user_id')
+        .update({ seller_user_id: sellerUserId, maker: regionalSeller.store_name });
+      if (!claimed) {
+        const refreshedProduct = await db('products').where({ id: product.id }).first();
+        sellerUserId = refreshedProduct?.seller_user_id;
+      }
+    }
+  }
+  if (!sellerUserId) {
     return res.status(404).json({ error: 'The product seller is unavailable.' });
   }
+  const sellerProfile = await db('seller_profiles').where({ user_id: sellerUserId }).first();
+  if (!sellerProfile || sellerProfile.status !== 'approved') return res.status(404).json({ error: 'The product seller is unavailable.' });
 
   const messageId = randomUUID();
   const record = {
     id: messageId,
     thread_id: messageId,
-    seller_user_id: product.seller_user_id,
+    seller_user_id: sellerUserId,
     customer_user_id: req.user.id,
     product_id: product.id,
     product_name: product.name,
@@ -576,6 +622,80 @@ app.patch('/api/customer/support/messages/:threadId/read', requireUser, requireR
   res.json({ message: supportMessageResponse({ ...unreadReplies[0], read_at: readAt }) });
 });
 
+app.get('/api/seller/support/messages', requireUser, requireRole('seller'), async (req, res) => {
+  const threadIds = await db('support_messages')
+    .where({ sender_user_id: req.user.id, sender_role: 'seller' })
+    .distinct('thread_id')
+    .pluck('thread_id');
+  const messages = threadIds.length
+    ? await db('support_messages').whereIn('thread_id', threadIds).orderBy('created_at', 'asc')
+    : [];
+  res.json({
+    messages: messages.map(supportMessageResponse),
+    unreadCount: messages.filter((message) => message.sender_role === 'admin' && !message.read_at).length
+  });
+});
+
+app.post('/api/seller/support/messages', requireUser, requireRole('seller'), async (req, res) => {
+  const messageText = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  if (!messageText || messageText.length > 2000) {
+    return res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
+  }
+  const messageId = randomUUID();
+  const record = {
+    id: messageId,
+    thread_id: messageId,
+    sender_user_id: req.user.id,
+    sender_role: 'seller',
+    sender_name: req.user.name,
+    sender_email: req.user.email,
+    order_reference: null,
+    message: messageText,
+    read_at: null,
+    created_at: new Date().toISOString()
+  };
+  await db('support_messages').insert(record);
+  res.status(201).json({ message: supportMessageResponse(record) });
+});
+
+app.post('/api/seller/support/messages/:threadId/replies', requireUser, requireRole('seller'), async (req, res) => {
+  const messageText = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+  if (!messageText || messageText.length > 2000) {
+    return res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
+  }
+  const originalMessage = await db('support_messages')
+    .where({ thread_id: req.params.threadId, sender_user_id: req.user.id, sender_role: 'seller' })
+    .first();
+  if (!originalMessage) return res.status(404).json({ error: 'Administrator conversation not found.' });
+  const reply = {
+    id: randomUUID(),
+    thread_id: originalMessage.thread_id,
+    sender_user_id: req.user.id,
+    sender_role: 'seller',
+    sender_name: req.user.name,
+    sender_email: req.user.email,
+    order_reference: originalMessage.order_reference,
+    message: messageText,
+    read_at: null,
+    created_at: new Date().toISOString()
+  };
+  await db('support_messages').insert(reply);
+  res.status(201).json({ message: supportMessageResponse(reply) });
+});
+
+app.patch('/api/seller/support/messages/:threadId/read', requireUser, requireRole('seller'), async (req, res) => {
+  const sellerMessage = await db('support_messages')
+    .where({ thread_id: req.params.threadId, sender_user_id: req.user.id, sender_role: 'seller' })
+    .first();
+  if (!sellerMessage) return res.status(404).json({ error: 'Administrator conversation not found.' });
+  const readAt = new Date().toISOString();
+  await db('support_messages')
+    .where({ thread_id: req.params.threadId, sender_role: 'admin' })
+    .whereNull('read_at')
+    .update({ read_at: readAt });
+  res.json({ threadId: req.params.threadId, readAt });
+});
+
 app.get('/api/auth/me', async (req, res, next) => {
   try {
     const user = await loadCurrentUser(req);
@@ -594,7 +714,7 @@ const authLimiter = rateLimit({
 });
 
 app.post('/api/auth/register', authLimiter, parseSellerRegistrationDocuments, async (req, res) => {
-  const { email, password, name, phone = '', role = 'customer', storeName = '', province = '', city = '', barangay = '' } = req.body || {};
+  const { email, password, name, firstName: suppliedFirstName, lastName: suppliedLastName, phone = '', role = 'customer', storeName = '', province = '', city = '', barangay = '' } = req.body || {};
   const sellerProvince = typeof province === 'string' ? province.trim() : '';
   const sellerCity = typeof city === 'string' ? city.trim() : '';
   const sellerBarangay = typeof barangay === 'string' ? barangay.trim() : '';
@@ -605,8 +725,18 @@ app.post('/api/auth/register', authLimiter, parseSellerRegistrationDocuments, as
   if (typeof password !== 'string' || password.length < 6 || Buffer.byteLength(password, 'utf8') > 72) {
     return res.status(400).json({ error: 'Password must be at least 6 characters and no more than 72 UTF-8 bytes.' });
   }
-  if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 160) {
-    return res.status(400).json({ error: 'Enter your name.' });
+  const firstName = typeof suppliedFirstName === 'string'
+    ? suppliedFirstName.trim()
+    : String(name || '').trim().split(/\s+/)[0] || '';
+  const lastName = typeof suppliedLastName === 'string'
+    ? suppliedLastName.trim()
+    : String(name || '').trim().split(/\s+/).slice(1).join(' ');
+  const combinedName = `${firstName} ${lastName}`.trim();
+  if (firstName.length < 1 || firstName.length > 80 || lastName.length < 1 || lastName.length > 80) {
+    return res.status(400).json({ error: 'Enter your first name and last name.' });
+  }
+  if (combinedName.length > 160) {
+    return res.status(400).json({ error: 'The combined name is too long.' });
   }
   if (typeof phone !== 'string' || !isValidPhone(phone)) {
     return res.status(400).json({ error: 'Enter a valid Philippine mobile number.' });
@@ -661,7 +791,9 @@ app.post('/api/auth/register', authLimiter, parseSellerRegistrationDocuments, as
       await trx('users').insert({
         id,
         email: normalizedEmail,
-        name: name.trim(),
+        name: combinedName,
+        first_name: firstName,
+        last_name: lastName,
         phone: String(phone).trim().slice(0, 40),
         password_hash: await bcrypt.hash(password, 12),
         role,
@@ -737,20 +869,70 @@ app.post('/api/auth/logout', requireUser, async (req, res) => {
   res.status(204).end();
 });
 
-app.patch('/api/auth/profile', requireUser, async (req, res) => {
-  const { name, phone } = req.body || {};
-  if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 160) {
-    return res.status(400).json({ error: 'Enter a valid name.' });
+app.patch('/api/auth/profile', requireUser, parseProfileImage, async (req, res) => {
+  const { firstName, lastName, phone, email } = req.body || {};
+  const normalizedFirstName = typeof firstName === 'string' ? firstName.trim() : '';
+  const normalizedLastName = typeof lastName === 'string' ? lastName.trim() : '';
+  if (normalizedFirstName.length < 1 || normalizedFirstName.length > 80 || normalizedLastName.length < 1 || normalizedLastName.length > 80) {
+    return res.status(400).json({ error: 'Enter a valid first name and last name.' });
+  }
+  const combinedName = `${normalizedFirstName} ${normalizedLastName}`.trim();
+  if (combinedName.length > 160) {
+    return res.status(400).json({ error: 'The combined name is too long.' });
   }
   if (typeof phone !== 'string' || phone.trim().length > 40 || (phone.trim() && !isValidPhone(phone))) {
     return res.status(400).json({ error: 'Enter a valid phone number.' });
   }
-  await db('users').where({ id: req.user.id }).update({
-    name: name.trim(),
-    phone: phone.trim(),
-    updated_at: new Date().toISOString()
-  });
-  res.json({ user: publicUser({ ...req.user, name: name.trim(), phone: phone.trim() }) });
+  const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) || normalizedEmail.length > 254) {
+    return res.status(400).json({ error: 'Enter a valid email address.' });
+  }
+  const existing = await db('users')
+    .where({ email: normalizedEmail })
+    .whereNot({ id: req.user.id })
+    .first();
+  if (existing) {
+    return res.status(409).json({ error: 'That email address is already in use.' });
+  }
+  const imageFormat = req.file ? detectProductImageFormat(req.file.buffer, req.file.mimetype) : null;
+  if (req.file && !imageFormat) {
+    return res.status(400).json({ error: 'Choose a valid JPG, PNG, or WebP profile photo.' });
+  }
+  const previousImage = req.user.profile_image || '';
+  const nextImage = imageFormat ? `${randomUUID()}${imageFormat.extension}` : previousImage;
+  const imagePath = imageFormat ? path.join(profileImagesDirectory, nextImage) : '';
+  try {
+    if (imageFormat) {
+      await mkdir(profileImagesDirectory, { recursive: true });
+      await writeFile(imagePath, req.file.buffer, { flag: 'wx' });
+    }
+    await db('users').where({ id: req.user.id }).update({
+      name: combinedName,
+      first_name: normalizedFirstName,
+      last_name: normalizedLastName,
+      phone: phone.trim(),
+      email: normalizedEmail,
+      profile_image: nextImage,
+      updated_at: new Date().toISOString()
+    });
+  } catch (error) {
+    if (imagePath) {
+      try {
+        await unlink(imagePath);
+      } catch (cleanupError) {
+        if (cleanupError.code !== 'ENOENT') console.error('Failed to remove profile image after update failed:', cleanupError);
+      }
+    }
+    throw error;
+  }
+  if (imageFormat && previousImage) {
+    try {
+      await unlink(path.join(profileImagesDirectory, previousImage));
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error('Failed to remove previous profile image:', error);
+    }
+  }
+  res.json({ user: publicUser({ ...req.user, name: combinedName, first_name: normalizedFirstName, last_name: normalizedLastName, phone: phone.trim(), email: normalizedEmail, profile_image: nextImage }) });
 });
 
 app.get('/api/addresses', requireUser, requireRole('customer'), async (req, res) => {
@@ -847,6 +1029,24 @@ app.get('/api/product-images/:fileName', async (req, res, next) => {
     res.send(image);
   } catch (error) {
     if (error.code === 'ENOENT') return res.status(404).json({ error: 'Product image not found.' });
+    next(error);
+  }
+});
+
+app.get('/api/profile-images/:fileName', async (req, res, next) => {
+  const match = /^([0-9a-f-]{36})\.(jpg|png|webp)$/.exec(req.params.fileName);
+  if (!match) return res.status(404).json({ error: 'Profile image not found.' });
+  const mimeType = ({ jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' })[match[2]];
+  try {
+    const image = await readFile(path.join(profileImagesDirectory, req.params.fileName));
+    res.set({
+      'Cache-Control': 'private, max-age=3600',
+      'Content-Type': mimeType,
+      'X-Content-Type-Options': 'nosniff'
+    });
+    res.send(image);
+  } catch (error) {
+    if (error.code === 'ENOENT') return res.status(404).json({ error: 'Profile image not found.' });
     next(error);
   }
 });
@@ -1199,7 +1399,7 @@ app.patch('/api/seller/messages/:threadId/read', requireUser, requireRole('selle
 app.get('/api/admin/support/messages', requireUser, requireRole('admin'), async (req, res) => {
   const [messages, unread] = await Promise.all([
     db('support_messages').orderBy('created_at', 'asc').limit(1000),
-    db('support_messages').where({ sender_role: 'customer' }).whereNull('read_at').count({ count: '*' }).first()
+    db('support_messages').whereIn('sender_role', ['customer', 'seller']).whereNull('read_at').count({ count: '*' }).first()
   ]);
   res.json({
     messages: messages.map(supportMessageResponse),
@@ -1214,6 +1414,7 @@ app.post('/api/admin/support/messages/:threadId/replies', requireUser, requireRo
   }
   const originalMessage = await db('support_messages')
     .where({ thread_id: req.params.threadId, sender_role: 'customer' })
+    .orWhere({ thread_id: req.params.threadId, sender_role: 'seller' })
     .orderBy('created_at', 'asc')
     .first();
   if (!originalMessage) return res.status(404).json({ error: 'Support conversation not found.' });
@@ -1244,14 +1445,15 @@ app.patch('/api/admin/support/messages/:threadId/read', requireUser, requireRole
   if (!threadMessages.length) return res.status(404).json({ error: 'Support conversation not found.' });
   const readAt = new Date().toISOString();
   await db('support_messages')
-    .where({ thread_id: req.params.threadId, sender_role: 'customer' })
+    .where({ thread_id: req.params.threadId })
+    .whereIn('sender_role', ['customer', 'seller'])
     .whereNull('read_at')
     .update({ read_at: readAt });
-  const firstCustomerMessage = threadMessages.find((message) => message.sender_role === 'customer');
+  const firstRequesterMessage = threadMessages.find((message) => ['customer', 'seller'].includes(message.sender_role));
   res.json({
     message: supportMessageResponse({
-      ...(firstCustomerMessage || threadMessages[0]),
-      read_at: firstCustomerMessage ? readAt : threadMessages[0].read_at
+      ...(firstRequesterMessage || threadMessages[0]),
+      read_at: firstRequesterMessage ? readAt : threadMessages[0].read_at
     })
   });
 });
@@ -1514,11 +1716,24 @@ app.patch('/api/admin/sellers/:sellerId', requireUser, requireRole('admin'), asy
 app.patch('/api/admin/sellers/:sellerId/status', requireUser, requireRole('admin'), async (req, res) => {
   const { status } = req.body || {};
   if (!['approved', 'rejected', 'pending'].includes(status)) return res.status(400).json({ error: 'Invalid seller status.' });
-  const updated = await db('seller_profiles').where({ user_id: req.params.sellerId }).update({
-    status,
-    updated_at: new Date().toISOString()
-  });
-  if (!updated) return res.status(404).json({ error: 'Seller account not found.' });
+  const updatedAt = new Date().toISOString();
+  try {
+    await db.transaction(async (trx) => {
+      const sellerProfile = await trx('seller_profiles').where({ user_id: req.params.sellerId }).first();
+      if (!sellerProfile) throw Object.assign(new Error('Seller account not found.'), { status: 404 });
+      await trx('seller_profiles').where({ user_id: req.params.sellerId }).update({
+        status,
+        updated_at: updatedAt
+      });
+      if (status === 'approved') {
+        const location = sellerLocationForProvince(sellerProfile.province);
+        if (location) await assignUnownedRegionalProducts(trx, location.region, req.params.sellerId);
+      }
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
   res.json({ sellerId: req.params.sellerId, status });
 });
 
