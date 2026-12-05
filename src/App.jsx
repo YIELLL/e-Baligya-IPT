@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { delicacies } from './products.js';
 import AboutPage from './AboutPage';
 import PhilippineSun from './PhilippineSun';
+import AdminDashboard from './AdminDashboard';
 
 const REGION_GROUPS = [
   {
@@ -43,6 +46,19 @@ const REGION_GROUPS = [
 
 const ISLANDS = ['ALL', 'Luzon', 'Visayas', 'Mindanao'];
 const FALLBACK_IMAGE = 'https://placehold.co/600x400/0b132b/fbbf24?text=E-Baligya+Pasalubong';
+const DEMO_ORDERS = [
+  { id: 'EB-2026-7842', customer: 'Maria Clara Santos', region: 'Cebu City, Cebu', total: 1250, items: 3, status: 'Processing', date: 'Dec 5, 2026', payment: 'GCash', deliveryAddress: { name: 'Maria Clara Santos', address: 'Delivery address not available in this demo order', city: 'Cebu City', province: 'Cebu' } },
+  { id: 'EB-2026-7839', customer: 'Jose Miguel Reyes', region: 'Davao City, Davao del Sur', total: 860, items: 2, status: 'Shipped', date: 'Dec 5, 2026', payment: 'Maya', deliveryAddress: { name: 'Jose Miguel Reyes', address: 'Delivery address not available in this demo order', city: 'Davao City', province: 'Davao del Sur' } },
+  { id: 'EB-2026-7834', customer: 'Ana Liza Cruz', region: 'Quezon City, Metro Manila', total: 2340, items: 5, status: 'Delivered', date: 'Dec 4, 2026', payment: 'Card', deliveryAddress: { name: 'Ana Liza Cruz', address: 'Delivery address not available in this demo order', city: 'Quezon City', province: 'Metro Manila' } }
+];
+const geocodeCache = new Map();
+const KNOWN_CITY_COORDINATES = {
+  'catubig|northern samar': [12.407868, 125.0544364],
+  'manila|metro manila': [14.6042, 120.9822],
+  'cebu city|cebu': [10.2934946, 123.9018183],
+  'davao city|davao del sur': [7.0648306, 125.6080623],
+  'quezon city|metro manila': [14.6510546, 121.0486254]
+};
 const PH_PROVINCES = {
   'Metro Manila': ['Manila', 'Quezon City', 'Makati', 'Pasig', 'Taguig', 'Parañaque', 'Las Piñas', 'Mandaluyong', 'Marikina', 'Caloocan', 'Valenzuela', 'Navotas', 'Malabon', 'San Juan', 'Pateros', 'Muntinlupa'],
   'Abra': ['Bangued', 'Bucloc', 'Dolores', 'La Paz', 'Lagangilang', 'Pidigan', 'San Isidro', 'Tayum', 'Tineg', 'Villaviciosa'],
@@ -212,6 +228,26 @@ const formatPeso = (amount, decimals = 0) =>
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals
   })}`;
+const hashPassword = async (password, existingSalt) => {
+  const salt = existingSalt
+    ? Uint8Array.from(existingSalt.match(/.{2}/g) || [], (byte) => parseInt(byte, 16))
+    : window.crypto.getRandomValues(new Uint8Array(16));
+  const key = await window.crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const digest = await window.crypto.subtle.deriveBits({
+    name: 'PBKDF2',
+    salt,
+    iterations: 210000,
+    hash: 'SHA-256'
+  }, key, 256);
+  const toHex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return { salt: toHex(salt), passwordHash: toHex(new Uint8Array(digest)) };
+};
 
 function Modal({ title, icon, onClose, children, size = 'max-w-xl' }) {
   return (
@@ -244,6 +280,20 @@ function Modal({ title, icon, onClose, children, size = 'max-w-xl' }) {
 
 function App() {
   const [view, setView] = useState('shop');
+  const [adminAuthenticated, setAdminAuthenticated] = useState(
+    () => window.sessionStorage.getItem('ebaligya-admin-session') === 'authenticated'
+  );
+  const [adminLoginError, setAdminLoginError] = useState('');
+  const [registeredCustomers, setRegisteredCustomers] = useState(() => {
+    try {
+      const accounts = JSON.parse(window.localStorage.getItem('ebaligya-customer-accounts') || '[]');
+      return Array.isArray(accounts)
+        ? accounts.map(({ name, email, phone }) => ({ name, email, phone }))
+        : [];
+    } catch {
+      return [];
+    }
+  });
   const [query, setQuery] = useState('');
   const [region, setRegion] = useState('ALL');
   const [island, setIsland] = useState('ALL');
@@ -256,29 +306,6 @@ function App() {
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [sellerContactProduct, setSellerContactProduct] = useState(null);
   const [toasts, setToasts] = useState([]);
-  const defaultDeliveryAddress = {
-    id: 'maria-home',
-    label: 'Home',
-    name: 'Maria Clara Santos',
-    phone: '+63 917 889 2341',
-    email: 'maria.clara@example.com',
-    address: 'Unit 402 Solinea Tower, Cebu Business Park, Mabolo',
-    city: 'Cebu City',
-    province: 'Cebu',
-    isDefault: true
-  };
-  const defaultUser = {
-    isLoggedIn: true,
-    name: 'Maria Clara Santos',
-    email: 'maria.clara@example.com',
-    phone: '+63 917 889 2341',
-    address: 'Unit 402 Solinea Tower, Cebu Business Park, Mabolo',
-    city: 'Cebu City',
-    province: 'Cebu',
-    addresses: [defaultDeliveryAddress],
-    paymentMethod: 'GCash',
-    deliveryNotes: 'Please call before delivery if the recipient is unavailable.'
-  };
   const guestUser = {
     isLoggedIn: false,
     name: 'Account',
@@ -291,14 +318,15 @@ function App() {
     paymentMethod: 'GCash',
     deliveryNotes: ''
   };
-  const [currentUser, setCurrentUser] = useState(defaultUser);
-  const [profileDraft, setProfileDraft] = useState(defaultUser);
+  const [currentUser, setCurrentUser] = useState(guestUser);
+  const [profileDraft, setProfileDraft] = useState(guestUser);
   const [profileEdit, setProfileEdit] = useState(false);
   const [addressFormOpen, setAddressFormOpen] = useState(false);
   const [editingAddressId, setEditingAddressId] = useState(null);
   const [addressDraft, setAddressDraft] = useState({ label: '', name: '', phone: '', email: '', address: '', city: '', province: '', isDefault: false });
   const [addressBookError, setAddressBookError] = useState('');
   const [authTab, setAuthTab] = useState('login');
+  const [authError, setAuthError] = useState('');
   const [resetEmail, setResetEmail] = useState('');
   const [resetMessage, setResetMessage] = useState('');
   const [activeOrder, setActiveOrder] = useState({
@@ -308,7 +336,51 @@ function App() {
     deliveryAddress: null,
     paymentMethod: 'GCash'
   });
+  const [marketplaceOrders, setMarketplaceOrders] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem('ebaligya-orders');
+      if (!saved) return DEMO_ORDERS;
+      const orders = JSON.parse(saved);
+      if (!Array.isArray(orders)) return DEMO_ORDERS;
+      return orders.map((order) => {
+        if (order.deliveryAddress || typeof order.region !== 'string') return order;
+        const [city, ...provinceParts] = order.region.split(',').map((part) => part.trim());
+        return {
+          ...order,
+          deliveryAddress: {
+            name: order.customer || 'Customer',
+            address: 'Street address unavailable for this earlier demo order',
+            city,
+            province: provinceParts.join(', ')
+          }
+        };
+      });
+    } catch {
+      return DEMO_ORDERS;
+    }
+  });
+  const [productStock, setProductStock] = useState(() => {
+    const defaultStock = delicacies.reduce((stock, product) => {
+      stock[product.id] = product.stock ?? 20;
+      return stock;
+    }, {});
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('ebaligya-product-stock') || '{}');
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return defaultStock;
+      return delicacies.reduce((stock, product) => {
+        const savedStock = saved[product.id];
+        const parsedStock = Number(savedStock);
+        stock[product.id] = savedStock !== undefined && Number.isFinite(parsedStock) && parsedStock >= 0
+          ? Math.floor(parsedStock)
+          : product.stock ?? 20;
+        return stock;
+      }, {});
+    } catch {
+      return defaultStock;
+    }
+  });
   const [trackInputId, setTrackInputId] = useState('EB-2026-7842');
+  const [trackingMapMessage, setTrackingMapMessage] = useState('Finding the regional hub and delivery area...');
   const [sellerContactReturn, setSellerContactReturn] = useState('');
   const [supportReturnModal, setSupportReturnModal] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('GCash');
@@ -323,19 +395,27 @@ function App() {
     city: 'Cebu City',
     province: 'Cebu'
   });
-  const [checkoutDeliveryNotes, setCheckoutDeliveryNotes] = useState(defaultUser.deliveryNotes);
-  const [selectedCheckoutAddressId, setSelectedCheckoutAddressId] = useState(defaultDeliveryAddress.id);
+  const [checkoutDeliveryNotes, setCheckoutDeliveryNotes] = useState(guestUser.deliveryNotes);
+  const [selectedCheckoutAddressId, setSelectedCheckoutAddressId] = useState('new');
   const [editingCheckoutAddressId, setEditingCheckoutAddressId] = useState(null);
   const [saveCheckoutAddress, setSaveCheckoutAddress] = useState(false);
   const [makeCheckoutAddressDefault, setMakeCheckoutAddressDefault] = useState(false);
   const regionMenuRef = useRef(null);
   const productsSectionRef = useRef(null);
+  const trackingMapRef = useRef(null);
+  const trackingMapInstanceRef = useRef(null);
+  const productStockRef = useRef(productStock);
   const toastTimers = useRef(new Set());
   const paymentTimer = useRef(null);
 
+  const inventoryProducts = useMemo(() => delicacies.map((product) => ({
+    ...product,
+    stock: productStock[product.id] ?? product.stock ?? 20
+  })), [productStock]);
+
   const filteredProducts = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
-    const filtered = delicacies.filter((product) => {
+    const filtered = inventoryProducts.filter((product) => {
       const matchesRegion = region === 'ALL' || product.region.toLowerCase() === region.toLowerCase();
       const matchesIsland = island === 'ALL' || product.island.toLowerCase() === island.toLowerCase();
       const searchableText = [product.name, product.maker, product.province, product.region, product.badge]
@@ -348,12 +428,21 @@ function App() {
     if (sortBy === 'price-high') return filtered.sort((a, b) => b.price - a.price);
     if (sortBy === 'rating') return filtered.sort((a, b) => b.rating - a.rating);
     return filtered;
-  }, [query, region, island, sortBy]);
+  }, [inventoryProducts, query, region, island, sortBy]);
 
   const itemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const selectedCartItems = cart.filter((item) => selectedCartIds.includes(item.id));
   const selectedItemCount = selectedCartItems.reduce((sum, item) => sum + item.quantity, 0);
   const subtotal = selectedCartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const activeTrackedOrder = marketplaceOrders.find((order) => order.id === activeOrder.orderId);
+  const trackingStatus = activeTrackedOrder?.status || activeOrder.status || 'Pending';
+  const completedTrackingSteps = {
+    Pending: 1,
+    Processing: 2,
+    Shipped: 3,
+    Delivered: 4,
+    Cancelled: 0
+  }[trackingStatus] ?? 1;
   const defaultSavedAddress = (currentUser.addresses || []).find((address) => address.isDefault) || currentUser.addresses?.[0];
   const shippingProvince = modal === 'checkout'
     ? checkoutAddress.province
@@ -387,17 +476,219 @@ function App() {
     };
     document.addEventListener('mousedown', handleOutsideClick);
     document.addEventListener('keydown', handleKeyDown);
+    const handleHashChange = () => {
+      if (window.location.hash === '#admin') {
+        setView(adminAuthenticated ? 'admin' : 'admin-login');
+      }
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    handleHashChange();
     return () => {
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('hashchange', handleHashChange);
       toastTimers.current.forEach((timer) => window.clearTimeout(timer));
       window.clearTimeout(paymentTimer.current);
     };
-  }, []);
+  }, [adminAuthenticated]);
 
   useEffect(() => {
     setProfileDraft(currentUser);
   }, [currentUser]);
+
+  useEffect(() => {
+    window.localStorage.setItem('ebaligya-orders', JSON.stringify(marketplaceOrders));
+  }, [marketplaceOrders]);
+
+  useEffect(() => {
+    window.localStorage.setItem('ebaligya-product-stock', JSON.stringify(productStock));
+    productStockRef.current = productStock;
+  }, [productStock]);
+
+  useEffect(() => {
+    if (modal !== 'tracking' || !trackingMapRef.current) return;
+
+    let cancelled = false;
+    let tileLoadFailed = false;
+    const requestControllers = new Set();
+    const map = L.map(trackingMapRef.current, {
+      zoomControl: true,
+      attributionControl: true,
+      scrollWheelZoom: true
+    }).setView([12.8797, 121.774], 5);
+    trackingMapInstanceRef.current = map;
+    map.attributionControl.addAttribution('Geocoding &copy; <a href="https://open-meteo.com/">Open-Meteo</a>');
+
+    const setMapMessage = (message) => {
+      if (!cancelled && !tileLoadFailed) setTrackingMapMessage(message);
+    };
+    let usingFallbackTiles = false;
+    const tileLayer = L.tileLayer('https://tile.openstreetmap.de/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+    }).addTo(map);
+    const fallbackTileLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19,
+      attribution: 'Tiles &copy; <a href="https://www.esri.com/">Esri</a>'
+    });
+    tileLayer.on('tileerror', () => {
+      if (cancelled || usingFallbackTiles) return;
+      usingFallbackTiles = true;
+      tileLayer.remove();
+      fallbackTileLayer.addTo(map);
+    });
+    fallbackTileLayer.on('tileerror', () => {
+      tileLoadFailed = true;
+      if (!cancelled) setTrackingMapMessage('Map tiles could not load. Check your internet connection; the approximate location markers may still be available.');
+    });
+
+    const originIcon = L.divIcon({
+      className: '',
+      html: '<div style="width:34px;height:34px;border:4px solid white;border-radius:50%;background:#2563eb;box-shadow:0 5px 16px rgba(15,23,42,.35);display:grid;place-items:center;color:white;font-size:12px;"><i class="fa-solid fa-store"></i></div>',
+      iconSize: [34, 34],
+      iconAnchor: [17, 17]
+    });
+    const destinationIcon = L.divIcon({
+      className: '',
+      html: '<div style="width:38px;height:38px;border:4px solid white;border-radius:50% 50% 50% 8px;transform:rotate(-45deg);background:#14b8a6;box-shadow:0 6px 18px rgba(15,23,42,.35);"></div>',
+      iconSize: [38, 38],
+      iconAnchor: [19, 38]
+    });
+    let originMarker = null;
+    let destinationMarker = null;
+    let routeLine = null;
+
+    setTrackingMapMessage('Finding the regional hub and delivery area...');
+
+    const geocodeArea = async (city, province) => {
+      const lookupCity = city || PH_PROVINCES[province]?.[0];
+      if (!lookupCity || !province) return null;
+      const cacheKey = `${lookupCity}|${province}`.toLowerCase();
+      if (geocodeCache.has(cacheKey)) return geocodeCache.get(cacheKey);
+
+      const params = new URLSearchParams({
+        name: lookupCity,
+        count: '10',
+        language: 'en',
+        format: 'json'
+      });
+
+      const controller = new AbortController();
+      requestControllers.add(controller);
+      const timeoutId = window.setTimeout(() => controller.abort(), 4000);
+      let candidates;
+      try {
+        const response = await fetch(`https://geocoding-api.open-meteo.com/v1/search?${params}`, { signal: controller.signal });
+        if (!response.ok) throw new Error(`Map lookup failed (${response.status}).`);
+        const data = await response.json();
+        candidates = data.results || [];
+      } finally {
+        window.clearTimeout(timeoutId);
+        requestControllers.delete(controller);
+      }
+
+      const normalize = (value) => String(value || '').trim().toLowerCase();
+      const namedCandidates = candidates.filter((candidate) =>
+        candidate.country_code === 'PH' && normalize(candidate.name) === normalize(lookupCity)
+      );
+      const normalizeProvince = (value) => {
+        const normalized = normalize(value).replace(/^(province|municipality) of /, '');
+        return normalized === 'national capital region' ? 'metro manila' : normalized;
+      };
+      const result = namedCandidates.find((candidate) => {
+        const administrativeAreas = [candidate.admin1, candidate.admin2, candidate.admin3, candidate.admin4];
+        return administrativeAreas.some((area) => normalizeProvince(area) === normalizeProvince(province));
+      }) || (namedCandidates.length === 1 ? namedCandidates[0] : null);
+      if (!result) return null;
+      const coordinates = [Number(result.latitude), Number(result.longitude)];
+      if (!coordinates.every(Number.isFinite)) return null;
+      geocodeCache.set(cacheKey, coordinates);
+      return coordinates;
+    };
+
+    const initializeMap = async () => {
+      const destinationCity = activeOrder.deliveryAddress?.city;
+      const destinationProvince = activeOrder.deliveryAddress?.province;
+      const originProvince = activeOrder.products?.[0]?.province;
+      const fallbackKey = `${destinationCity || ''}|${destinationProvince || ''}`.toLowerCase();
+      let destination = KNOWN_CITY_COORDINATES[fallbackKey] || null;
+      let origin = null;
+
+      if (destination) {
+        destinationMarker = L.marker(destination, { icon: destinationIcon })
+          .addTo(map)
+          .bindPopup(`Approximate delivery area: ${destinationCity}, ${destinationProvince}`);
+        map.setView(destination, 10);
+        setMapMessage(`Showing the approximate delivery area: ${destinationCity}, ${destinationProvince}.`);
+      }
+
+      if (!destination) {
+        try {
+          destination = await geocodeArea(destinationCity, destinationProvince);
+          if (cancelled) return;
+          if (destination) {
+            destinationMarker = L.marker(destination, { icon: destinationIcon })
+              .addTo(map)
+              .bindPopup(`Approximate delivery area: ${destinationCity}, ${destinationProvince}`);
+            map.setView(destination, 10);
+          }
+        } catch {
+          if (cancelled) return;
+        }
+      }
+
+      if (originProvince) {
+        const originCity = PH_PROVINCES[originProvince]?.[0];
+        origin = KNOWN_CITY_COORDINATES[`${originCity || ''}|${originProvince}`.toLowerCase()] || null;
+        try {
+          if (!origin) origin = await geocodeArea('', originProvince);
+        } catch {
+          origin = null;
+        }
+      }
+
+      if (cancelled) return;
+      if (origin) {
+        originMarker = L.marker(origin, { icon: originIcon }).addTo(map).bindPopup(`Approximate regional hub: ${originProvince}`);
+      }
+      if (origin && destination) {
+        routeLine = L.polyline([origin, destination], {
+          color: '#14b8a6',
+          weight: 5,
+          opacity: 0.9,
+          dashArray: '10 12'
+        }).addTo(map);
+        map.fitBounds([origin, destination], { padding: [45, 45], maxZoom: 8 });
+        setMapMessage(`Approximate route from ${originProvince} to ${destinationCity}, ${destinationProvince}.`);
+      } else if (destination) {
+        map.setView(destination, 10);
+        setMapMessage(`Showing the approximate delivery area: ${destinationCity}, ${destinationProvince}.`);
+      } else {
+        map.setView([12.8797, 121.774], 5);
+        setMapMessage(destinationCity && destinationProvince
+          ? `Could not find ${destinationCity}, ${destinationProvince}. The map is centered on the Philippines; verify the saved delivery location.`
+          : 'This order is missing a delivery city or province, so its destination cannot be mapped.');
+      }
+    };
+
+    const mapTimer = window.setTimeout(() => {
+      map.invalidateSize();
+      initializeMap();
+    }, 80);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(mapTimer);
+      requestControllers.forEach((controller) => controller.abort());
+      if (routeLine) routeLine.remove();
+      if (originMarker) originMarker.remove();
+      if (destinationMarker) destinationMarker.remove();
+      if (trackingMapInstanceRef.current) {
+        trackingMapInstanceRef.current.remove();
+        trackingMapInstanceRef.current = null;
+      }
+    };
+  }, [modal, activeOrder.deliveryAddress?.city, activeOrder.deliveryAddress?.province, activeOrder.products]);
 
   const notify = (message, type = 'info') => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -407,6 +698,27 @@ function App() {
       toastTimers.current.delete(timer);
     }, 3500);
     toastTimers.current.add(timer);
+  };
+
+  const requireCustomerAccount = (action, tab = 'register') => {
+    if (currentUser.isLoggedIn) return true;
+    setAuthTab(tab);
+    setAuthError(`Create an account or sign in before you ${action}.`);
+    setModal('auth');
+    return false;
+  };
+
+  const findStockShortage = (items) => items.find((item) =>
+    item.quantity > (productStock[item.id] ?? item.stock ?? 20)
+  );
+
+  const notifyStockShortage = (item) => {
+    const available = productStock[item.id] ?? item.stock ?? 20;
+    notify(`Only ${available} ${item.name} available in stock. Update your basket before placing the order.`, 'warning');
+    setCart((items) => items.map((cartItem) => cartItem.id === item.id
+      ? { ...cartItem, stock: available }
+      : cartItem
+    ));
   };
 
   const resetFilters = () => {
@@ -431,34 +743,43 @@ function App() {
     setView('shop');
   };
 
+  const openOrders = () => {
+    if (!requireCustomerAccount('view your orders', 'login')) return;
+    setView('orders');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const addToCart = (product) => {
-    if (product.stock <= 0) {
-      setSelectedProduct(product);
+    if (!requireCustomerAccount('add items to your basket')) return;
+    const currentProduct = inventoryProducts.find((item) => item.id === product.id) || product;
+    if (currentProduct.stock <= 0) {
+      setSelectedProduct(currentProduct);
       setModal('out-of-stock');
       return;
     }
     const existing = cart.find((item) => item.id === product.id);
-    if (existing && existing.quantity >= product.stock) {
-      notify(`Only ${product.stock} ${product.name} available in stock.`, 'warning');
+    if (existing && existing.quantity >= currentProduct.stock) {
+      notify(`Only ${currentProduct.stock} ${currentProduct.name} available in stock.`, 'warning');
       return;
     }
     setCart((items) => {
       return existing
-        ? items.map((item) => item.id === product.id ? { ...item, quantity: item.quantity + 1 } : item)
-        : [...items, { ...product, quantity: 1 }];
+        ? items.map((item) => item.id === currentProduct.id ? { ...item, stock: currentProduct.stock, quantity: item.quantity + 1 } : item)
+        : [...items, { ...currentProduct, quantity: 1 }];
     });
-    setSelectedCartIds((ids) => ids.includes(product.id) ? ids : [...ids, product.id]);
-    notify(`Added ${product.name} to basket!`);
+    setSelectedCartIds((ids) => ids.includes(currentProduct.id) ? ids : [...ids, currentProduct.id]);
+    notify(`Added ${currentProduct.name} to basket!`);
   };
 
   const changeQuantity = (productId, delta) => {
     const item = cart.find((cartItem) => cartItem.id === productId);
-    if (delta > 0 && item && item.quantity >= item.stock) {
-      notify(`Only ${item.stock} ${item.name} available in stock.`, 'warning');
+    const available = productStock[productId] ?? item?.stock ?? 20;
+    if (delta > 0 && item && item.quantity >= available) {
+      notify(`Only ${available} ${item.name} available in stock.`, 'warning');
       return;
     }
     setCart((items) => items
-      .map((item) => item.id === productId ? { ...item, quantity: item.quantity + delta } : item)
+      .map((item) => item.id === productId ? { ...item, stock: available, quantity: item.quantity + delta } : item)
       .filter((item) => item.quantity > 0));
     if (cart.find((item) => item.id === productId)?.quantity === 1 && delta < 0) {
       setSelectedCartIds((ids) => ids.filter((id) => id !== productId));
@@ -596,12 +917,18 @@ function App() {
   };
 
   const openCheckout = () => {
+    if (!requireCustomerAccount('place an order', 'login')) return;
     if (cart.length === 0) {
       notify('Your basket is empty!', 'warning');
       return;
     }
     if (selectedCartItems.length === 0) {
       notify('Select at least one product to continue to checkout.', 'warning');
+      return;
+    }
+    const stockShortage = findStockShortage(selectedCartItems);
+    if (stockShortage) {
+      notifyStockShortage(stockShortage);
       return;
     }
     const checkoutAddressId = primaryAddress?.id || 'new';
@@ -625,6 +952,10 @@ function App() {
 
   const executePayment = (event) => {
     event.preventDefault();
+    if (!requireCustomerAccount('place an order', 'login')) {
+      setModal('auth');
+      return;
+    }
     if (paymentLoading) return;
     const validationMessage = validateDeliveryAddress(checkoutAddress);
     if (validationMessage) {
@@ -632,9 +963,29 @@ function App() {
       notify(validationMessage, 'error');
       return;
     }
+    const stockShortage = findStockShortage(selectedCartItems);
+    if (stockShortage) {
+      notifyStockShortage(stockShortage);
+      return;
+    }
     setCheckoutAddressError('');
     setPaymentLoading(true);
     paymentTimer.current = window.setTimeout(() => {
+      const currentStock = productStockRef.current;
+      const unavailableItem = selectedCartItems.find((item) =>
+        item.quantity > (currentStock[item.id] ?? item.stock ?? 20)
+      );
+      if (unavailableItem) {
+        setPaymentLoading(false);
+        const available = currentStock[unavailableItem.id] ?? unavailableItem.stock ?? 20;
+        notify(`Only ${available} ${unavailableItem.name} available in stock. Update your basket before placing the order.`, 'warning');
+        setCart((items) => items.map((item) => item.id === unavailableItem.id
+          ? { ...item, stock: available }
+          : item
+        ));
+        return;
+      }
+
       setPaymentLoading(false);
       if (selectedCheckoutAddressId === 'new' && saveCheckoutAddress && currentUser.isLoggedIn) {
         const newAddress = {
@@ -649,14 +1000,37 @@ function App() {
           isDefault: newAddress.isDefault ? address.id === newAddress.id : address.isDefault
         })));
       }
+      const updatedStock = { ...currentStock };
+      selectedCartItems.forEach((item) => {
+        updatedStock[item.id] = (updatedStock[item.id] ?? item.stock ?? 20) - item.quantity;
+      });
+      productStockRef.current = updatedStock;
+      setProductStock(updatedStock);
       const orderId = `EB-2026-${Math.floor(1000 + Math.random() * 9000)}`;
-      setActiveOrder({
+      const placedOrder = {
         orderId,
         escrowAmount: subtotal + shipping,
         products: selectedCartItems.map(({ id, name, maker, province, price, quantity }) => ({ id, name, maker, province, price, quantity })),
         deliveryAddress: { ...checkoutAddress, deliveryNotes: checkoutDeliveryNotes },
         paymentMethod
-      });
+      };
+      setActiveOrder(placedOrder);
+      const adminOrder = {
+        id: orderId,
+        customer: checkoutAddress.name,
+        customerEmail: currentUser.email,
+        region: `${checkoutAddress.city}, ${checkoutAddress.province}`,
+        total: subtotal + shipping,
+        items: selectedCartItems.reduce((sum, item) => sum + item.quantity, 0),
+        status: 'Pending',
+        date: new Intl.DateTimeFormat('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date()),
+        payment: paymentMethod,
+        paymentMethod,
+        products: placedOrder.products,
+        deliveryAddress: placedOrder.deliveryAddress,
+        escrowAmount: placedOrder.escrowAmount
+      };
+      setMarketplaceOrders((orders) => [adminOrder, ...orders]);
       setTrackInputId(orderId);
       setCart((items) => items.filter((item) => !selectedCartIds.includes(item.id)));
       setSelectedCartIds((ids) => ids.filter((id) => !selectedCartIds.includes(id)));
@@ -672,43 +1046,105 @@ function App() {
       notify('Please enter an Order ID', 'warning');
       return;
     }
-    setActiveOrder((order) => ({ ...order, orderId: id }));
+    const matchedOrder = marketplaceOrders.find((order) => order.id.toLowerCase() === id.toLowerCase());
+    if (!matchedOrder) {
+      notify(`No order found for ${id}. Check the order number and try again.`, 'warning');
+      return;
+    }
+    if (matchedOrder.status === 'Cancelled') {
+      notify('This order was cancelled and can no longer be tracked.', 'warning');
+      return;
+    }
+    setActiveOrder({
+      orderId: matchedOrder.id,
+      escrowAmount: matchedOrder.escrowAmount ?? matchedOrder.total,
+      products: matchedOrder.products || [],
+      deliveryAddress: matchedOrder.deliveryAddress || null,
+      paymentMethod: matchedOrder.paymentMethod || matchedOrder.payment || 'GCash',
+      status: matchedOrder.status
+    });
     notify(`Loaded consignment details for ${id}`);
   };
 
   const submitAuth = (event) => {
     event.preventDefault();
+    setAuthError('');
     const formData = new FormData(event.currentTarget);
     const password = String(formData.get('password') || '');
-    const name = authTab === 'register'
-      ? String(formData.get('name') || '').trim()
-      : currentUser.name;
-    const email = String(formData.get('email') || '').trim();
-    const phone = String(formData.get('phone') || '').trim();
+    const email = String(formData.get('email') || '').trim().toLowerCase();
 
-    if (authTab === 'register' && password !== formData.get('confirmPassword')) {
-      notify('Passwords do not match.', 'error');
-      return;
-    }
+    const authenticate = async () => {
+      if (!window.crypto?.subtle) {
+        setAuthError('Secure sign-in is unavailable in this browser. Open the store using localhost or HTTPS.');
+        return;
+      }
 
-    const userData = {
-      isLoggedIn: true,
-      name: name || 'Maria Clara Santos',
-      email: email || currentUser.email,
-      phone: phone || currentUser.phone,
-      address: currentUser.address,
-      city: currentUser.city,
-      province: currentUser.province,
-      addresses: currentUser.addresses || [],
-      paymentMethod: currentUser.paymentMethod,
-      deliveryNotes: currentUser.deliveryNotes
+      try {
+        const accounts = JSON.parse(window.localStorage.getItem('ebaligya-customer-accounts') || '[]');
+        if (!Array.isArray(accounts)) {
+          setAuthError('Account data could not be read. Clear the saved E-Baligya account data and try again.');
+          return;
+        }
+
+        if (authTab === 'register') {
+          const name = String(formData.get('name') || '').trim();
+          const phone = String(formData.get('phone') || '').trim();
+          if (!name) {
+            setAuthError('Enter your full name to create an account.');
+            return;
+          }
+          if (!isValidPhilippinePhone(phone)) {
+            setAuthError('Enter a valid Philippine mobile number, such as 0917 123 4567.');
+            return;
+          }
+          if (password.length < 8) {
+            setAuthError('Your password must be at least 8 characters long.');
+            return;
+          }
+          if (password !== formData.get('confirmPassword')) {
+            setAuthError('The passwords do not match. Check both password fields.');
+            return;
+          }
+          if (accounts.some((account) => account.email === email)) {
+            setAuthError('An account already uses this email. Sign in instead.');
+            return;
+          }
+
+          const account = { name, email, phone, ...await hashPassword(password) };
+          window.localStorage.setItem('ebaligya-customer-accounts', JSON.stringify([...accounts, account]));
+          setRegisteredCustomers((customers) => [...customers, { name, email, phone }]);
+          const userData = { ...guestUser, isLoggedIn: true, name, email, phone };
+          setCurrentUser(userData);
+          setProfileDraft(userData);
+          setProfileEdit(false);
+          setModal('');
+          notify(`Welcome to E-Baligya, ${name}!`);
+          return;
+        }
+
+        const account = accounts.find((item) => item.email === email);
+        if (!account) {
+          setAuthError('No account was found for this email. Create an account first.');
+          return;
+        }
+        const passwordCheck = await hashPassword(password, account.salt);
+        if (account.passwordHash !== passwordCheck.passwordHash) {
+          setAuthError('Incorrect password. Check your password and try again.');
+          return;
+        }
+
+        const userData = { ...guestUser, isLoggedIn: true, name: account.name, email: account.email, phone: account.phone };
+        setCurrentUser(userData);
+        setProfileDraft(userData);
+        setProfileEdit(false);
+        setModal('');
+        notify(`Logged in as ${userData.name}`);
+      } catch {
+        setAuthError('Could not complete sign-in. Please check your browser storage and try again.');
+      }
     };
 
-    setCurrentUser(userData);
-    setProfileDraft(userData);
-    setProfileEdit(false);
-    setModal('');
-    notify(authTab === 'login' ? `Logged in as ${userData.name}` : `Welcome to E-Baligya, ${userData.name}!`, 'success');
+    authenticate();
   };
 
   const saveProfile = (event) => {
@@ -744,6 +1180,7 @@ function App() {
 
   const submitSellerInquiry = (event) => {
     event.preventDefault();
+    if (!requireCustomerAccount('contact a seller')) return;
     notify('Seller inquiries are a demo feature and are not sent from this app yet.', 'warning');
   };
 
@@ -753,21 +1190,183 @@ function App() {
   };
 
   const contactOrderSeller = (product) => {
+    if (!requireCustomerAccount('contact a seller', 'login')) return;
     setSellerContactProduct(product);
     setSellerContactReturn('tracking');
     setModal('seller-contact');
   };
 
+  const openSellerContact = (product) => {
+    if (!requireCustomerAccount('contact a seller', 'login')) return;
+    setSellerContactProduct(product);
+    setSellerContactReturn('');
+    setModal('seller-contact');
+  };
+
+  const submitAdminLogin = (event) => {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const username = String(formData.get('adminUsername') || '').trim();
+    const password = String(formData.get('adminPassword') || '');
+
+    if (username === 'admin' && password === 'admin123') {
+      window.sessionStorage.setItem('ebaligya-admin-session', 'authenticated');
+      setAdminAuthenticated(true);
+      setAdminLoginError('');
+      setView('admin');
+      return;
+    }
+    setAdminLoginError('Invalid administrator credentials.');
+  };
+
+  const logoutAdmin = () => {
+    window.sessionStorage.removeItem('ebaligya-admin-session');
+    setAdminAuthenticated(false);
+    setView('shop');
+    window.location.hash = '';
+  };
+
   const addAlternate = () => {
     if (!selectedProduct) return;
-    const alternate = delicacies.find((item) => item.id === selectedProduct.alternateId)
-      || delicacies.find((item) => item.island === selectedProduct.island && item.stock > 0);
+    const alternate = inventoryProducts.find((item) => item.id === selectedProduct.alternateId)
+      || inventoryProducts.find((item) => item.island === selectedProduct.island && item.stock > 0);
     if (alternate) {
       setModal('');
       addToCart(alternate);
       notify(`Added recommended delicacy: ${alternate.name}`, 'success');
     }
   };
+
+  const openAdminOrderTracking = (orderId) => {
+    const order = marketplaceOrders.find((item) => item.id === orderId);
+    if (!order) {
+      notify(`Order ${orderId} is no longer available.`, 'warning');
+      return;
+    }
+    if (order.status === 'Cancelled') {
+      notify('Cancelled orders can no longer be tracked.', 'warning');
+      return;
+    }
+
+    setActiveOrder({
+      orderId: order.id,
+      escrowAmount: order.escrowAmount ?? order.total,
+      products: order.products || [],
+      deliveryAddress: order.deliveryAddress || null,
+      paymentMethod: order.paymentMethod || order.payment || 'GCash',
+      status: order.status
+    });
+    setTrackInputId(order.id);
+    setModal('tracking');
+  };
+
+  if (view === 'admin' && adminAuthenticated) {
+    return (
+      <>
+        <AdminDashboard
+          products={inventoryProducts}
+          orders={marketplaceOrders}
+          customers={registeredCustomers}
+          onProductStockChange={(productId, stock) => {
+            setProductStock((items) => ({ ...items, [productId]: stock }));
+          }}
+          onOrderStatusChange={(orderId, status) => {
+            setMarketplaceOrders((orders) =>
+              orders.map((order) => order.id === orderId ? { ...order, status } : order)
+            );
+          }}
+          onTrackOrder={openAdminOrderTracking}
+          onBackToShop={logoutAdmin}
+        />
+        {modal === 'tracking' && (
+          <Modal title="Track order" icon="fa-location-dot" onClose={() => setModal('')} size="max-w-5xl">
+            <div className="space-y-4">
+              <div className="grid overflow-hidden rounded-xl border border-gray-200 bg-white lg:grid-cols-[1.4fr_.8fr]">
+                <section className="relative min-h-[330px] overflow-hidden bg-[#071b2d] sm:min-h-[420px]">
+                  <div ref={trackingMapRef} className="absolute inset-0 h-full w-full" aria-label="Interactive delivery route map"></div>
+                  <div className="pointer-events-none absolute left-4 top-4 z-[500] rounded-lg border border-white/20 bg-slate-950/80 px-3 py-2 text-white backdrop-blur-md">
+                    <p className="text-[10px] font-semibold uppercase tracking-widest text-teal-200">Approximate route</p>
+                    <p className="mt-0.5 max-w-[70vw] text-xs font-semibold leading-relaxed">{trackingMapMessage}</p>
+                  </div>
+                </section>
+                <section className="space-y-4 bg-[#101823] p-5 text-white sm:p-6">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-teal-300">Order status</p>
+                    <h3 className="mt-2 text-2xl font-bold">{trackingStatus}</h3>
+                    <p className="mt-1 font-mono text-xs text-slate-400">{activeOrder.orderId}</p>
+                  </div>
+                  {activeOrder.deliveryAddress ? (
+                    <div className="rounded-lg border border-white/10 bg-white/[0.04] p-4">
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Delivering to</p>
+                      <p className="mt-2 text-sm font-semibold">{activeOrder.deliveryAddress.name}</p>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-300">{activeOrder.deliveryAddress.address}, {activeOrder.deliveryAddress.city}, {activeOrder.deliveryAddress.province}</p>
+                    </div>
+                  ) : (
+                    <p className="rounded-lg border border-amber-300/20 bg-amber-300/5 p-4 text-xs leading-relaxed text-amber-100">This order has no saved delivery address, so the map cannot show a destination.</p>
+                  )}
+                  {activeOrder.products?.length > 0 && (
+                    <div className="rounded-lg border border-white/10 bg-white/[0.04] p-4">
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Package contents</p>
+                      <ul className="mt-2 space-y-2">
+                        {activeOrder.products.map((product) => (
+                          <li key={product.id} className="flex justify-between gap-3 text-xs">
+                            <span>{product.quantity} × {product.name}</span>
+                            <span className="shrink-0 text-slate-300">{formatPeso(product.price * product.quantity)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  <p className="text-[11px] leading-relaxed text-slate-400">Pins indicate approximate city or municipality centers. This demo does not receive live courier GPS.</p>
+                </section>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </>
+    );
+  }
+
+  if (view === 'admin-login') {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-gray-950 px-4 font-sans text-gray-900">
+        <section className="w-full max-w-md rounded-xl border border-gray-800 bg-white p-6 shadow-2xl sm:p-8">
+          <div className="mb-6 flex items-center gap-3">
+            <PhilippineSun className="h-10 w-10" />
+            <div>
+              <p className="font-serif text-xl font-bold text-gray-900">E-Baligya</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-amber-600">Restricted Admin Access</p>
+            </div>
+          </div>
+          <h1 className="text-lg font-semibold text-gray-900">Administrator sign in</h1>
+          <p className="mt-1 text-xs leading-relaxed text-gray-500">
+            This area is restricted to authorized E-Baligya administrators.
+          </p>
+          <form onSubmit={submitAdminLogin} className="mt-6 space-y-4">
+            <label className="block text-xs font-semibold text-gray-700">
+              Username
+              <input name="adminUsername" required autoComplete="username" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+            </label>
+            <label className="block text-xs font-semibold text-gray-700">
+              Password
+              <input name="adminPassword" type="password" required autoComplete="current-password" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+            </label>
+            {adminLoginError && (
+              <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700" role="alert">
+                {adminLoginError}
+              </p>
+            )}
+            <button type="submit" className="w-full rounded-md bg-gray-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-gray-800">
+              Sign in securely
+            </button>
+            <button type="button" onClick={logoutAdmin} className="w-full text-xs font-medium text-gray-500 hover:text-gray-800">
+              Return to marketplace
+            </button>
+          </form>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-gray-50 font-sans text-gray-900 antialiased">
@@ -838,10 +1437,10 @@ function App() {
                 </div>
               )}
             </div>
-            <button type="button" onClick={() => setModal('tracking')} className="hidden items-center gap-1.5 rounded-md border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 transition hover:border-gray-300 hover:bg-gray-50 md:flex">
-              <i className="fa-solid fa-box-open text-gray-400" aria-hidden="true"></i><span>Track</span>
+            <button type="button" onClick={openOrders} className={`flex items-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition ${view === 'orders' ? 'border-blue-700 bg-blue-50 text-blue-700' : 'border-gray-200 text-gray-700 hover:border-gray-300 hover:bg-gray-50'}`}>
+              <i className="fa-solid fa-bag-shopping text-gray-400" aria-hidden="true"></i><span>Orders</span>
             </button>
-            <button type="button" onClick={() => { setAuthTab(currentUser.isLoggedIn ? 'profile' : 'login'); setModal('auth'); }} className="hidden items-center gap-1.5 rounded-md border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 transition hover:border-gray-300 hover:bg-gray-50 sm:flex">
+            <button type="button" onClick={() => { setAuthError(''); setAuthTab(currentUser.isLoggedIn ? 'profile' : 'login'); setModal('auth'); }} className="hidden items-center gap-1.5 rounded-md border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 transition hover:border-gray-300 hover:bg-gray-50 sm:flex">
               <i className="fa-solid fa-user text-gray-400" aria-hidden="true"></i><span>{currentUser.isLoggedIn ? currentUser.name.split(' ')[0] : 'Account'}</span>
             </button>
             <button type="button" onClick={() => setCartOpen(true)} aria-label={`Open basket, ${itemCount} items`} className="relative flex items-center gap-1.5 rounded-md border border-blue-700 bg-blue-700 px-3 py-2 text-sm font-semibold text-white transition hover:bg-blue-800">
@@ -942,7 +1541,7 @@ function App() {
                   <div className="mt-4 flex items-center justify-between border-t border-gray-100 pt-3">
                     <strong className="tabular text-base font-bold text-gray-900">{formatPeso(product.price)}</strong>
                     <div className="flex items-center gap-1.5">
-                      <button type="button" onClick={() => { setSellerContactProduct(product); setSellerContactReturn(''); setModal('seller-contact'); }} className="flex items-center gap-1 rounded-md border border-gray-200 px-2 py-1.5 text-xs font-medium text-gray-600 transition hover:border-gray-300 hover:bg-gray-50">
+                      <button type="button" onClick={() => openSellerContact(product)} className="flex items-center gap-1 rounded-md border border-gray-200 px-2 py-1.5 text-xs font-medium text-gray-600 transition hover:border-gray-300 hover:bg-gray-50">
                         <i className="fa-solid fa-message text-gray-400" aria-hidden="true"></i>Seller
                       </button>
                       <button type="button" onClick={() => addToCart(product)} className={`flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-semibold transition ${product.stock <= 0 ? 'border border-red-200 bg-red-50 text-red-600 hover:bg-red-100' : 'bg-blue-700 text-white hover:bg-blue-800'}`}>
@@ -965,6 +1564,70 @@ function App() {
         )}
       </main>
     </>
+  ) : view === 'orders' ? (
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
+          <button
+            type="button"
+            onClick={() => {
+              setView('shop');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="mb-5 inline-flex items-center gap-2 rounded-md border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-600 transition hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900"
+          >
+            <i className="fa-solid fa-arrow-left text-[10px]" aria-hidden="true"></i>
+            Back to marketplace
+          </button>
+          <div className="mb-6 flex flex-col gap-3 border-b border-gray-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-blue-700">Your purchases</p>
+              <h1 className="mt-1 font-serif text-3xl font-bold text-gray-900">My Orders</h1>
+              <p className="mt-1 text-sm text-gray-500">Review purchases and track regional deliveries.</p>
+            </div>
+            <button type="button" onClick={() => setModal('tracking')} className="inline-flex items-center justify-center gap-2 rounded-md bg-gray-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-gray-800">
+              <i className="fa-solid fa-location-dot"></i>
+              Track an order
+            </button>
+          </div>
+
+          {marketplaceOrders.filter((order) => order.customerEmail === currentUser.email || order.customer === currentUser.name).length ? (
+            <div className="grid gap-4 md:grid-cols-2">
+              {marketplaceOrders
+                .filter((order) => order.customerEmail === currentUser.email || order.customer === currentUser.name)
+                .map((order) => (
+                  <article key={order.id} className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Order number</p>
+                        <h2 className="mt-1 font-mono text-base font-bold text-gray-900">{order.id}</h2>
+                      </div>
+                      <span className={`rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+                        order.status === 'Delivered' ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                          : order.status === 'Cancelled' ? 'border-red-200 bg-red-50 text-red-700'
+                          : order.status === 'Shipped' ? 'border-violet-200 bg-violet-50 text-violet-700'
+                          : 'border-amber-200 bg-amber-50 text-amber-700'
+                      }`}>{order.status}</span>
+                    </div>
+                    <div className="mt-5 grid grid-cols-3 gap-3 border-t border-gray-100 pt-4 text-xs">
+                      <div><p className="text-gray-400">Date</p><p className="mt-1 font-semibold text-gray-700">{order.date}</p></div>
+                      <div><p className="text-gray-400">Items</p><p className="mt-1 font-semibold text-gray-700">{order.items}</p></div>
+                      <div><p className="text-gray-400">Total</p><p className="mt-1 font-bold text-gray-900">₱{Number(order.total).toLocaleString('en-PH')}</p></div>
+                    </div>
+                    <button type="button" onClick={() => { setTrackInputId(order.id); setActiveOrder({ orderId: order.id, escrowAmount: order.escrowAmount ?? order.total, products: order.products || [], deliveryAddress: order.deliveryAddress || null, paymentMethod: order.paymentMethod || order.payment, status: order.status }); setModal('tracking'); }} disabled={order.status === 'Cancelled'} title={order.status === 'Cancelled' ? 'Cancelled orders cannot be tracked' : 'Track this order'} className="mt-5 w-full rounded-md border border-gray-200 px-4 py-2.5 text-sm font-semibold text-gray-700 hover:border-gray-300 hover:bg-gray-50 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-400">
+                      <i className={`fa-solid ${order.status === 'Cancelled' ? 'fa-lock' : 'fa-route'} mr-2 text-gray-400`} aria-hidden="true"></i>
+                      {order.status === 'Cancelled' ? 'Tracking unavailable' : 'Track this order'}
+                    </button>
+                  </article>
+                ))}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-gray-200 bg-white px-6 py-16 text-center">
+              <i className="fa-solid fa-bag-shopping mb-4 text-3xl text-gray-300"></i>
+              <h2 className="text-base font-semibold text-gray-900">No orders yet</h2>
+              <p className="mt-1 text-sm text-gray-500">Delicacies you purchase will appear here.</p>
+              <button type="button" onClick={() => setView('shop')} className="mt-4 rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800">Browse delicacies</button>
+            </div>
+          )}
+        </main>
   ) : (
         <AboutPage
           onBackToShop={() => {
@@ -984,7 +1647,6 @@ function App() {
           <div className="flex flex-wrap gap-4">
             <button type="button" onClick={() => { setView('about'); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className={`hover:text-gray-700 transition ${view === 'about' ? 'font-semibold text-gray-900' : ''}`}>About</button>
             <button type="button" onClick={() => { setSupportReturnModal(''); setModal('customer-support'); }} className="hover:text-gray-700">Contact support</button>
-            <button type="button" onClick={() => setModal('tracking')} className="hover:text-gray-700">Track an order</button>
             <button type="button" onClick={() => setModal('auth')} className="hover:text-gray-700">Account</button>
           </div>
         </div>
@@ -1065,8 +1727,8 @@ function App() {
             <p className="mt-1 text-xs text-gray-500">The regional MSME maker is preparing the next fresh batch.</p>
           </div>
           {(() => {
-            const alternate = delicacies.find((item) => item.id === selectedProduct.alternateId)
-              || delicacies.find((item) => item.island === selectedProduct.island && item.stock > 0);
+            const alternate = inventoryProducts.find((item) => item.id === selectedProduct.alternateId)
+              || inventoryProducts.find((item) => item.island === selectedProduct.island && item.stock > 0);
             return alternate ? (
               <div className="mt-5 flex items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <img src={alternate.image} alt="" className="h-14 w-14 rounded-md object-cover" />
@@ -1285,74 +1947,136 @@ function App() {
       )}
 
       {modal === 'tracking' && (
-        <Modal title="Track order" icon="fa-box-open" onClose={() => setModal('')} size="max-w-2xl">
-          <p className="mb-4 rounded-md border border-blue-100 bg-blue-50 p-3 text-xs leading-relaxed text-blue-800">
-            Demo tracking — live courier updates are not connected. The timeline below is illustrative.
-          </p>
-          <form onSubmit={performTrackingLookup} className="mb-5 grid gap-2 sm:grid-cols-[1fr_auto]">
-            <label className="text-xs font-medium text-gray-500">Order ID
-              <input value={trackInputId} onChange={(event) => setTrackInputId(event.target.value)} placeholder="e.g. EB-2026-7842" className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-sm normal-case text-gray-800 focus:border-gray-300 focus:outline-none" />
-            </label>
-            <button type="submit" className="self-end rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800">Track</button>
-          </form>
-          <div className="flex flex-col justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 p-4 sm:flex-row sm:items-center">
-            <div><span className="text-2xs font-semibold uppercase tracking-wider text-gray-400">Active package</span><h3 className="tabular font-mono text-xl font-bold text-gray-900">{activeOrder.orderId}</h3><span className="text-xs text-gray-500">Routed via Philippine domestic delivery</span></div>
-            <div className="rounded-md border border-gray-200 bg-white px-3.5 py-2 text-right"><span className="block text-2xs font-semibold uppercase text-gray-400">Demo payment</span><strong className="text-sm text-gray-800">{activeOrder.paymentMethod || 'GCash'} selected</strong><span className="block text-2xs text-gray-400">Not charged — no escrow connected</span></div>
-          </div>
-          {activeOrder.deliveryAddress && (
-            <section className="mt-4 rounded-lg border border-gray-200 bg-gray-50 p-4">
-              <h3 className="text-xs font-semibold text-gray-700"><i className="fa-solid fa-location-dot mr-1.5 text-gray-400" aria-hidden="true"></i>Delivery details</h3>
-              <p className="mt-2 text-xs font-semibold text-gray-800">{activeOrder.deliveryAddress.name}</p>
-              <p className="text-xs text-gray-500">{activeOrder.deliveryAddress.address}, {activeOrder.deliveryAddress.city}, {activeOrder.deliveryAddress.province}</p>
-              <p className="mt-1 text-xs text-gray-500">{activeOrder.deliveryAddress.phone} · {activeOrder.deliveryAddress.email}</p>
-              {activeOrder.deliveryAddress.deliveryNotes && <p className="mt-1 text-xs text-gray-400">Instructions: {activeOrder.deliveryAddress.deliveryNotes}</p>}
-              <p className="mt-2 text-xs text-gray-400">Payment: {activeOrder.paymentMethod}</p>
-            </section>
-          )}
-          <section className="mt-6">
-            <h3 className="mb-4 text-xs font-semibold uppercase tracking-wide text-gray-500">Shipment timeline</h3>
-            <ol className="ml-3 space-y-5 border-l-2 border-gray-200 pl-6 text-xs">
-              {[
-                ['Origin hub: regional MSME dispatched', 'Producer packed authentic pasalubong at the regional hub.', 'fa-box'],
-                ['Inter-island package transit', 'Package departed the regional sorting hub.', 'fa-plane'],
-                ['Last-mile courier at buyer address', 'Assigned to a local courier for final delivery.', 'fa-motorcycle'],
-                ['Delivery and customer receipt', 'Awaiting doorstep handover and recipient confirmation.', 'fa-box-open']
-              ].map(([title, description, icon], index) => {
-                const complete = index < 2;
-                return <li key={title} className="relative">
-                  <span className={`absolute -left-[34px] top-0 flex h-6 w-6 items-center justify-center rounded-full text-[10px] ring-4 ring-white ${complete ? 'bg-green-600 text-white' : 'bg-gray-200 text-gray-500'}`}><i className={`fa-solid ${complete ? 'fa-check' : icon}`} aria-hidden="true"></i></span>
-                  <strong className="text-gray-900">{title}</strong><p className="mt-0.5 text-[11px] text-gray-500">{description}</p>
-                </li>;
-              })}
-            </ol>
-          </section>
-          <section className="mt-6 grid gap-3 sm:grid-cols-2">
-            <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
-              <h3 className="text-xs font-semibold text-gray-800"><i className="fa-solid fa-store mr-1.5 text-gray-400" aria-hidden="true"></i>Contact a seller</h3>
-              {activeOrder.products?.length ? (
-                <div className="mt-3 space-y-2">
-                  {activeOrder.products.map((product) => (
-                    <div key={product.id} className="flex items-center justify-between gap-2 rounded-md bg-white p-2.5 border border-gray-200">
-                      <div className="min-w-0">
-                        <p className="truncate text-[11px] font-semibold text-gray-800">{product.maker}</p>
-                        <p className="truncate text-[10px] text-gray-500">{product.name} · {product.province}</p>
-                      </div>
-                      <button type="button" onClick={() => contactOrderSeller(product)} className="shrink-0 rounded-md border border-gray-200 px-2.5 py-1.5 text-[10px] font-semibold text-gray-700 hover:border-gray-300 hover:text-gray-900">Contact</button>
+        <Modal title="Track pasalubong" icon="fa-location-dot" onClose={() => setModal('')} size="max-w-5xl">
+          <div className="space-y-4">
+            <form onSubmit={performTrackingLookup} className="flex flex-col gap-2 sm:flex-row">
+              <label className="sr-only" htmlFor="tracking-order-id">Order ID</label>
+              <div className="relative flex-1">
+                <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-gray-400" aria-hidden="true"></i>
+                <input id="tracking-order-id" value={trackInputId} onChange={(event) => setTrackInputId(event.target.value)} placeholder="Enter order number" className="w-full rounded-lg border border-gray-200 bg-gray-50 py-2.5 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-400 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+              </div>
+              <button type="submit" className="rounded-lg bg-gray-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-gray-800">Track package</button>
+            </form>
+
+            <div className="grid overflow-hidden rounded-xl border border-gray-200 bg-white lg:grid-cols-[1.45fr_.75fr]">
+              <section className="relative min-h-[330px] overflow-hidden bg-[#071b2d] sm:min-h-[390px]">
+                <div ref={trackingMapRef} className="absolute inset-0 h-full w-full" aria-label="Interactive delivery route map"></div>
+                <div className="pointer-events-none absolute left-4 top-4 z-[500] rounded-lg border border-white/20 bg-slate-950/80 px-3 py-2 text-white backdrop-blur-md">
+                  <p className="text-[10px] font-semibold uppercase tracking-widest text-teal-200">Approximate route</p>
+                  <p className="mt-0.5 max-w-[70vw] text-xs font-semibold leading-relaxed">{trackingMapMessage}</p>
+                </div>
+              </section>
+
+              <section className="bg-[#101823] p-5 text-white sm:p-6">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-teal-300">
+                      {trackingStatus === 'Pending' ? 'Order received' : trackingStatus === 'Processing' ? 'Preparing your order' : trackingStatus === 'Shipped' ? 'With the courier' : trackingStatus === 'Delivered' ? 'Delivery complete' : 'Order cancelled'}
+                    </p>
+                    <h3 className="mt-2 text-xl font-bold">{trackingStatus}</h3>
+                  </div>
+                  <span className="flex h-10 w-10 items-center justify-center rounded-full border border-teal-300/30 bg-teal-400/10 text-teal-300">
+                    <i className="fa-solid fa-truck-fast"></i>
+                  </span>
+                </div>
+                <p className="mt-3 text-sm leading-relaxed text-slate-300">Estimated arrival <strong className="text-white">Dec 8–10</strong></p>
+
+                <div className="mt-7 grid grid-cols-4 items-center">
+                  {[
+                    ['Placed', 'fa-basket-shopping'],
+                    ['Processing', 'fa-box'],
+                    ['Shipped', 'fa-truck-fast'],
+                    ['Delivered', 'fa-house']
+                  ].map(([label, icon], index) => (
+                    <div key={label} className="relative text-center">
+                      {index > 0 && <span className={`absolute right-1/2 top-4 h-1 w-full ${index < completedTrackingSteps ? 'bg-teal-400' : 'bg-slate-600'}`} />}
+                      <span className={`relative z-10 mx-auto flex h-8 w-8 items-center justify-center rounded-full border-4 border-[#101823] text-[11px] ${index < completedTrackingSteps ? 'bg-teal-400 text-gray-950' : 'bg-slate-600 text-slate-300'}`}>
+                        <i className={`fa-solid ${icon}`}></i>
+                      </span>
+                      <p className={`mt-2 text-[10px] font-semibold ${index < completedTrackingSteps ? 'text-teal-300' : 'text-slate-500'}`}>{label}</p>
                     </div>
                   ))}
                 </div>
-              ) : (
-                <p className="mt-2 text-[10px] leading-relaxed text-gray-500">Seller contacts are available for orders placed in this demo. Look up an order to view its sellers.</p>
-              )}
+
+                <div className="mt-7 rounded-lg border border-white/10 bg-white/[0.04] p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Order number</p>
+                    <button type="button" onClick={() => navigator.clipboard?.writeText(activeOrder.orderId)} className="text-slate-400 hover:text-white" aria-label="Copy order number"><i className="fa-solid fa-copy"></i></button>
+                  </div>
+                  <p className="tabular mt-1 font-mono text-lg font-bold text-white">{activeOrder.orderId}</p>
+                </div>
+
+                {activeOrder.deliveryAddress && (
+                  <div className="mt-3 rounded-lg border border-white/10 bg-white/[0.04] p-4">
+                    <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Delivering to</p>
+                    <p className="mt-2 text-sm font-semibold">{activeOrder.deliveryAddress.name}</p>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-400">{activeOrder.deliveryAddress.address}, {activeOrder.deliveryAddress.city}, {activeOrder.deliveryAddress.province}</p>
+                  </div>
+                )}
+              </section>
             </div>
-            <div className="flex flex-col items-start rounded-lg border border-gray-200 bg-gray-50 p-4">
-              <h3 className="text-xs font-semibold text-gray-800"><i className="fa-solid fa-headset mr-1.5 text-gray-400" aria-hidden="true"></i>Customer support</h3>
-              <p className="mt-2 flex-1 text-[10px] leading-relaxed text-gray-500">Need help with this order? Send a message to the E-Baligya support team.</p>
-              <button type="button" onClick={() => { setSupportReturnModal('tracking'); setModal('customer-support'); }} className="mt-3 rounded-md bg-blue-700 px-3 py-2 text-[10px] font-semibold text-white hover:bg-blue-800">
-                Contact support
-              </button>
+            <p className="px-1 text-[11px] leading-relaxed text-gray-500">
+              The pin marks the city or municipality center, not the exact building. Only the city and province are sent for location lookup; your street address stays in the order details. This demo does not receive live courier GPS.
+            </p>
+
+            <div className="grid gap-3 lg:grid-cols-[1fr_.65fr]">
+              <section className="rounded-xl border border-gray-200 bg-white p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-gray-900">Shipment journey</h3>
+                  <span className="rounded-full bg-blue-50 px-2 py-1 text-[10px] font-bold text-blue-700">Order status</span>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-4">
+                  {[
+                    ['Order placed', 'Received by marketplace', 'fa-check'],
+                    ['Processing', 'Being prepared by seller', 'fa-box'],
+                    ['Shipped', 'Handed to courier', 'fa-truck'],
+                    ['Delivered', 'Received by customer', 'fa-location-dot']
+                  ].map(([title, description, icon], index) => {
+                    const complete = index < completedTrackingSteps;
+                    return (
+                    <div key={title} className={`rounded-lg border p-3 ${complete ? 'border-teal-100 bg-teal-50/50' : 'border-gray-200 bg-gray-50'}`}>
+                      <i className={`fa-solid ${icon} text-sm ${complete ? 'text-teal-600' : 'text-gray-400'}`}></i>
+                      <p className="mt-2 text-xs font-semibold text-gray-900">{title}</p>
+                      <p className="mt-0.5 text-[10px] text-gray-500">{description}</p>
+                    </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-gray-200 bg-white p-4">
+                <h3 className="text-sm font-semibold text-gray-900">Need assistance?</h3>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <button type="button" onClick={() => { setSupportReturnModal('tracking'); setModal('customer-support'); }} className="rounded-lg border border-gray-200 px-3 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">
+                    <i className="fa-solid fa-headset mb-1 block text-base text-gray-400"></i>Support
+                  </button>
+                  {activeOrder.products?.[0] ? (
+                    <button type="button" onClick={() => contactOrderSeller(activeOrder.products[0])} className="rounded-lg border border-gray-200 px-3 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">
+                      <i className="fa-solid fa-store mb-1 block text-base text-gray-400"></i>Seller
+                    </button>
+                  ) : (
+                    <button type="button" onClick={() => setModal('seller-contact')} className="rounded-lg border border-gray-200 px-3 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">
+                      <i className="fa-solid fa-store mb-1 block text-base text-gray-400"></i>Seller
+                    </button>
+                  )}
+                </div>
+              </section>
             </div>
-          </section>
+
+            {activeOrder.products?.length > 0 && (
+              <section className="rounded-xl border border-gray-200 bg-white p-4">
+                <h3 className="mb-3 text-sm font-semibold text-gray-900">Package contents</h3>
+                <div className="divide-y divide-gray-100">
+                  {activeOrder.products.map((product) => (
+                    <div key={product.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                      <div className="min-w-0"><p className="truncate text-xs font-semibold text-gray-900">{product.name}</p><p className="mt-0.5 text-[10px] text-gray-500">{product.quantity} × {formatPeso(product.price)}</p></div>
+                      <strong className="shrink-0 text-xs text-gray-900">{formatPeso(product.price * product.quantity)}</strong>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
         </Modal>
       )}
 
@@ -1551,7 +2275,7 @@ function App() {
               <div className="rounded-lg bg-gray-100 p-1">
                 <div className="flex rounded-md">
                   {['login', 'register'].map((tab) => (
-                    <button key={tab} type="button" onClick={() => setAuthTab(tab)} className={`flex-1 rounded-md py-2 text-xs font-semibold capitalize ${authTab === tab ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>
+                    <button key={tab} type="button" onClick={() => { setAuthError(''); setAuthTab(tab); }} className={`flex-1 rounded-md py-2 text-xs font-semibold capitalize ${authTab === tab ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>
                       {tab === 'login' ? 'Log in' : 'Create account'}
                     </button>
                   ))}
@@ -1584,6 +2308,7 @@ function App() {
                     <input required name="confirmPassword" type="password" autoComplete="new-password" minLength={8} placeholder="Re-enter your password" className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal focus:outline-none focus:ring-1 focus:ring-blue-100" />
                   </label>
                 )}
+                {authError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">{authError}</p>}
                 <button type="submit" className="w-full rounded-md bg-blue-700 px-4 py-3 text-xs font-semibold text-white hover:bg-blue-800">{authTab === 'login' ? 'Log in' : 'Create account'}</button>
               </form>
             </div>
