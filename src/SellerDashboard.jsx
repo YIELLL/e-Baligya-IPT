@@ -4,7 +4,10 @@ import PhilippineSun from './PhilippineSun.jsx';
 import Modal from './Modal.jsx';
 import { ProductReviews, RatingSummary } from './Reviews.jsx';
 import SalesOverview from './SalesOverview.jsx';
-import { groupMessageThreads } from './messageThreads.js';
+import { groupMessageThreads, groupSellerCustomerAccounts } from './messageThreads.js';
+import NotificationBell from './NotificationBell.jsx';
+import { toCsvCell } from './orderUtils.js';
+import { buildSellerSalesReport } from './salesOverview.js';
 
 const formatPeso = (amount) => new Intl.NumberFormat('en-PH', {
   style: 'currency',
@@ -35,6 +38,12 @@ const formatDate = (date) => {
     : new Intl.DateTimeFormat('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }).format(parsedDate);
 };
 
+const toLocalDateInputValue = (date) => [
+  date.getFullYear(),
+  String(date.getMonth() + 1).padStart(2, '0'),
+  String(date.getDate()).padStart(2, '0')
+].join('-');
+
 const formatSellerLocation = (user) => [
   user.sellerRegion,
   user.sellerIsland,
@@ -59,6 +68,7 @@ const initialProduct = {
 
 const SELLER_NAV_ITEMS = [
   ['overview', 'chart-line', 'Overview'],
+  ['sales', 'chart-column', 'Sales'],
   ['products', 'boxes-stacked', 'Products'],
   ['orders', 'receipt', 'Orders'],
   ['messages', 'comments', 'Customer messages'],
@@ -71,12 +81,17 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
   const [products, setProducts] = useState([]);
   const [reviewsProduct, setReviewsProduct] = useState(null);
   const [orders, setOrders] = useState([]);
+  const [salesPeriod, setSalesPeriod] = useState('30');
+  const [salesDate, setSalesDate] = useState(() => toLocalDateInputValue(new Date()));
   const [messages, setMessages] = useState([]);
   const [adminMessages, setAdminMessages] = useState([]);
   const [messageReplyDrafts, setMessageReplyDrafts] = useState({});
   const [adminMessageDraft, setAdminMessageDraft] = useState('');
   const [sendingMessageThreadId, setSendingMessageThreadId] = useState('');
   const [sendingAdminMessage, setSendingAdminMessage] = useState('');
+  const [selectedMessageAccountId, setSelectedMessageAccountId] = useState('');
+  const [selectedMessageThreadId, setSelectedMessageThreadId] = useState('');
+  const [messageSearch, setMessageSearch] = useState('');
   const [form, setForm] = useState(initialProduct);
   const [loading, setLoading] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(true);
@@ -125,7 +140,26 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
       productPerformance
     };
   }, [orders, products]);
+  const salesReport = useMemo(() => buildSellerSalesReport(orders, {
+    period: salesPeriod,
+    specificDate: salesDate
+  }), [orders, salesPeriod, salesDate]);
   const messageThreads = useMemo(() => groupMessageThreads(messages, 'seller'), [messages]);
+  const messageAccounts = useMemo(() => groupSellerCustomerAccounts(messages), [messages]);
+  const filteredMessageAccounts = useMemo(() => {
+    const needle = messageSearch.trim().toLowerCase();
+    if (!needle) return messageAccounts;
+    return messageAccounts.filter((account) => [
+      account.senderName,
+      account.senderEmail,
+      ...account.threads.flatMap((thread) => thread.messages.flatMap((message) => [
+        message.productName,
+        message.message
+      ]))
+    ].join(' ').toLowerCase().includes(needle));
+  }, [messageAccounts, messageSearch]);
+  const selectedMessageAccount = filteredMessageAccounts.find((account) => account.accountId === selectedMessageAccountId) || null;
+  const selectedMessageThread = selectedMessageAccount?.threads.find((thread) => thread.threadId === selectedMessageThreadId) || null;
   const adminMessageThreads = useMemo(() => groupMessageThreads(adminMessages, 'seller'), [adminMessages]);
   const adminUnreadCount = adminMessageThreads.reduce((count, thread) => count + thread.unreadCount, 0);
 
@@ -139,6 +173,28 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
     if (newOrders.length) {
       setNewOrderNotice({ count: newOrders.length, orderNumber: newOrders[0].orderNumber });
     }
+  };
+
+  const exportSellerSales = () => {
+    const columns = ['Order', 'Date', 'Products', 'Units', 'Order value', 'Order status', 'Payment status'];
+    const rows = salesReport.orders.map((order) => [
+      order.orderNumber,
+      formatDate(order.createdAt),
+      order.products,
+      order.units,
+      order.value,
+      formatStatus(order.status),
+      order.paymentStatus
+    ]);
+    const csv = [columns, ...rows].map((row) => row.map(toCsvCell).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    const periodLabel = salesPeriod === 'date' ? salesDate : `${salesPeriod}-days`;
+    link.href = url;
+    link.download = `e-baligya-seller-sales-${periodLabel}-${toLocalDateInputValue(new Date())}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setNotice('Sales report downloaded.');
   };
 
   const loadSellerMessages = async () => {
@@ -259,6 +315,15 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
     } catch (requestError) {
       setMessageError(requestError.message);
     }
+  };
+
+  const openMessageAccount = (account) => {
+    setSelectedMessageAccountId(account.accountId);
+    setSelectedMessageThreadId('');
+  };
+
+  const openMessageConversation = (thread) => {
+    setSelectedMessageThreadId(thread.threadId);
   };
 
   const sendSellerReply = async (event, threadId) => {
@@ -476,6 +541,10 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <NotificationBell onNavigate={(target) => {
+              const targetTab = SELLER_NAV_ITEMS.some(([key]) => key === target) ? target : 'overview';
+              setActiveTab(targetTab);
+            }} />
             <button type="button" onClick={refreshSellerData} disabled={refreshing} className="rounded-md border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-60">
               <i className={`fa-solid ${refreshing ? 'fa-spinner fa-spin' : 'fa-rotate-right'} mr-1.5`} aria-hidden="true"></i>
               <span className="hidden sm:inline">{refreshing ? 'Refreshing' : 'Refresh'}</span>
@@ -592,6 +661,74 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
               <p className="mt-1 text-xs text-gray-500">Your dashboard metrics and product publishing tools will be available after approval.</p>
             </section>
           ))}
+
+          {activeTab === 'sales' && (
+            <section className="space-y-4 rounded-lg border border-gray-200 bg-white p-5">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+                <div>
+                  <h2 className="text-sm font-semibold text-gray-900">Sales report</h2>
+                  <p className="mt-1 text-xs text-gray-500">Order values are based on generated demo records; payments are not collected.</p>
+                </div>
+                <button type="button" onClick={exportSellerSales} className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800">
+                  <i className="fa-solid fa-download" aria-hidden="true"></i>
+                  Download CSV
+                </button>
+              </div>
+              <div className="flex flex-wrap items-end gap-2">
+                <div role="group" aria-label="Sales date range" className="flex flex-wrap gap-2">
+                  {['15', '30'].map((period) => (
+                    <button key={period} type="button" onClick={() => setSalesPeriod(period)} aria-pressed={salesPeriod === period} className={`rounded-md border px-3 py-2 text-xs font-semibold ${salesPeriod === period ? 'border-blue-700 bg-blue-700 text-white' : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'}`}>
+                      Last {period} days
+                    </button>
+                  ))}
+                  <button type="button" onClick={() => setSalesPeriod('date')} aria-pressed={salesPeriod === 'date'} className={`rounded-md border px-3 py-2 text-xs font-semibold ${salesPeriod === 'date' ? 'border-blue-700 bg-blue-700 text-white' : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'}`}>
+                    Specific date
+                  </button>
+                </div>
+                {salesPeriod === 'date' && (
+                  <label className="text-xs font-semibold text-gray-700">
+                    Date
+                    <input type="date" value={salesDate} onChange={(event) => setSalesDate(event.target.value)} className="mt-1 block rounded-md border border-gray-200 bg-white px-3 py-2 text-xs font-normal" />
+                  </label>
+                )}
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                {[
+                  ['Order value', formatPeso(salesReport.totalValue)],
+                  ['Orders', salesReport.totalOrders.toLocaleString('en-PH')],
+                  ['Units ordered', salesReport.totalUnits.toLocaleString('en-PH')]
+                ].map(([label, value]) => (
+                  <div key={label} className="rounded-md bg-gray-50 px-4 py-3">
+                    <p className="text-[11px] font-medium text-gray-500">{label}</p>
+                    <p className="mt-1 text-lg font-bold text-gray-900">{value}</p>
+                  </div>
+                ))}
+              </div>
+              {salesReport.orders.length ? (
+                <div className="overflow-x-auto rounded-md border border-gray-100">
+                  <table className="w-full min-w-[640px] text-left text-xs">
+                    <thead className="border-b border-gray-100 bg-gray-50 text-[10px] uppercase tracking-wider text-gray-400">
+                      <tr><th className="px-4 py-3 font-semibold">Order</th><th className="px-4 py-3 font-semibold">Date</th><th className="px-4 py-3 font-semibold">Products</th><th className="px-4 py-3 font-semibold">Units</th><th className="px-4 py-3 font-semibold">Order value</th><th className="px-4 py-3 font-semibold">Status</th></tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {salesReport.orders.map((order) => (
+                        <tr key={order.orderNumber} className="hover:bg-gray-50">
+                          <td className="px-4 py-3 font-semibold text-gray-800">{order.orderNumber}</td>
+                          <td className="px-4 py-3 text-gray-600">{formatDate(order.createdAt)}</td>
+                          <td className="px-4 py-3 text-gray-600">{order.products}</td>
+                          <td className="px-4 py-3 text-gray-600">{order.units}</td>
+                          <td className="px-4 py-3 text-gray-600">{formatPeso(order.value)}</td>
+                          <td className="px-4 py-3 text-gray-600">{formatStatus(order.status)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="rounded-md bg-gray-50 p-5 text-sm text-gray-500">No recorded sales for this date range.</p>
+              )}
+            </section>
+          )}
 
           {activeTab === 'products' && (
             <div className="space-y-6">
@@ -758,55 +895,96 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
 
           {activeTab === 'messages' && (
             <section className="overflow-hidden rounded-lg border border-gray-200 bg-white">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-5 py-4">
+              <div className="flex flex-col gap-3 border-b border-gray-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <h2 className="text-sm font-semibold text-gray-900">Customer messages</h2>
-                  <p className="mt-0.5 text-xs text-gray-400">{messageThreads.length} conversations · {messageThreads.reduce((count, thread) => count + thread.unreadCount, 0)} unread</p>
+                  <h2 className="text-sm font-semibold text-gray-900">Customer Inbox</h2>
+                  <p className="mt-0.5 text-xs text-gray-400">{messageAccounts.length} customers · {messageThreads.length} conversations · {messageThreads.reduce((count, thread) => count + thread.unreadCount, 0)} unread</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={loadSellerMessages}
-                  disabled={loadingMessages}
-                  className="rounded-md border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60"
-                >
-                  <i className={`fa-solid ${loadingMessages ? 'fa-spinner fa-spin' : 'fa-rotate-right'} mr-1.5`} aria-hidden="true"></i>
-                  {loadingMessages ? 'Refreshing...' : 'Refresh inbox'}
-                </button>
+                <div className="flex gap-2">
+                  <label className="relative min-w-0 flex-1 sm:w-56 sm:flex-none">
+                    <span className="sr-only">Search customers and conversations</span>
+                    <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-[10px] text-gray-400" aria-hidden="true"></i>
+                    <input
+                      type="search"
+                      value={messageSearch}
+                      onChange={(event) => setMessageSearch(event.target.value)}
+                      placeholder="Search inbox..."
+                      className="w-full rounded-md border border-gray-200 py-2 pl-8 pr-3 text-xs focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={loadSellerMessages}
+                    disabled={loadingMessages}
+                    className="shrink-0 rounded-md border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60"
+                  >
+                    <i className={`fa-solid ${loadingMessages ? 'fa-spinner fa-spin' : 'fa-rotate-right'} mr-1.5`} aria-hidden="true"></i>
+                    <span className="hidden sm:inline">{loadingMessages ? 'Refreshing...' : 'Refresh'}</span>
+                  </button>
+                </div>
               </div>
               {messageError && <p role="alert" className="m-4 rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-700">{messageError}</p>}
               {loadingMessages ? (
                 <p className="p-5 text-sm text-gray-500">Loading messages...</p>
-              ) : messageThreads.length ? (
-                <div className="divide-y divide-gray-100">
-                  {messageThreads.map((thread) => {
-                    const customerMessage = thread.messages.find((message) => message.senderRole === 'customer');
-                    return (
-                    <article key={thread.threadId} className="p-5 hover:bg-gray-50/70">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-gray-900">{customerMessage?.senderName || 'Customer'}</p>
-                          <p className="mt-0.5 break-all text-xs text-gray-500">{customerMessage?.senderEmail}</p>
-                          <p className="mt-2 text-xs text-gray-600">About <span className="font-semibold">{thread.messages[0].productName}</span></p>
-                          <p className="mt-0.5 text-xs text-gray-400">{formatDate(thread.lastMessage.createdAt)}</p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${thread.unreadCount ? 'bg-blue-50 text-blue-700' : 'bg-gray-100 text-gray-600'}`}>
-                            {thread.unreadCount ? `${thread.unreadCount} new` : 'Read'}
+              ) : !messageAccounts.length ? (
+                <p className="p-5 text-sm text-gray-500">No customer messages yet. Product inquiries will appear here.</p>
+              ) : (
+                <div className="grid min-h-[30rem] md:grid-cols-[minmax(13rem,0.8fr)_minmax(0,1.8fr)]">
+                  <nav aria-label="Customer accounts" className={`divide-y divide-gray-100 overflow-y-auto border-r border-gray-100 ${selectedMessageAccount ? 'hidden md:block' : ''}`}>
+                    {filteredMessageAccounts.map((account) => {
+                      const selected = account.accountId === selectedMessageAccountId;
+                      return (
+                        <button
+                          key={account.accountId}
+                          type="button"
+                          onClick={() => openMessageAccount(account)}
+                          aria-label={`Open conversations for ${account.senderName}${account.unreadCount ? `, ${account.unreadCount} unread` : ''}`}
+                          aria-current={selected ? 'true' : undefined}
+                          className={`flex min-h-14 w-full items-center justify-between gap-3 px-4 py-3 text-left transition ${selected ? 'bg-blue-50 text-blue-900' : 'bg-white text-gray-800 hover:bg-gray-50'}`}
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-semibold">{account.senderName}</span>
+                            <span className="mt-0.5 block text-[10px] text-gray-400">{account.threads.length} conversation{account.threads.length === 1 ? '' : 's'}</span>
                           </span>
-                          {thread.unreadCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => markMessageAsRead(thread.threadId)}
-                              className="rounded-md border border-gray-200 px-2.5 py-1.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-50"
-                            >
-                              Mark as read
-                            </button>
-                          )}
-
+                          {account.unreadCount > 0 && <span aria-label={`${account.unreadCount} unread`} className="h-2.5 w-2.5 shrink-0 rounded-full bg-blue-600" />}
+                        </button>
+                      );
+                    })}
+                    {!filteredMessageAccounts.length && (
+                      <div className="px-4 py-12 text-center text-sm text-gray-400">No customers or conversations match your search.</div>
+                    )}
+                  </nav>
+                  {!filteredMessageAccounts.length ? (
+                    <div className="hidden items-center justify-center p-8 text-center text-sm text-gray-400 md:flex">Try a different search.</div>
+                  ) : selectedMessageThread ? (
+                    <section aria-label={`Conversation about ${selectedMessageThread.messages[0]?.productName || 'product'}`} className="flex min-h-[30rem] min-w-0 flex-col">
+                      <header className="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-3">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedMessageThreadId('')}
+                            aria-label="Back to conversation titles"
+                            className="rounded-md p-2 text-gray-500 hover:bg-gray-100"
+                          >
+                            <i className="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                          </button>
+                          <div className="min-w-0">
+                            <h3 className="truncate text-sm font-semibold text-gray-900">{selectedMessageThread.messages[0]?.productName || 'Product inquiry'}</h3>
+                            <p className="truncate text-[10px] text-gray-500">{selectedMessageAccount.senderName} · {selectedMessageAccount.senderEmail}</p>
+                          </div>
                         </div>
-                      </div>
-                      <div className="mt-4 max-h-80 space-y-3 overflow-y-auto rounded-lg bg-gray-50 p-3">
-                        {thread.messages.map((message) => (
+                        {selectedMessageThread.unreadCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => markMessageAsRead(selectedMessageThread.threadId)}
+                            className="shrink-0 rounded-md border border-gray-200 px-2.5 py-1.5 text-[10px] font-semibold text-gray-700 hover:bg-gray-50"
+                          >
+                            Mark read
+                          </button>
+                        )}
+                      </header>
+                      <div aria-label="Conversation messages" className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-gray-50 p-4">
+                        {selectedMessageThread.messages.map((message) => (
                           <div key={message.id} className={`flex ${message.senderRole === 'seller' ? 'justify-end' : 'justify-start'}`}>
                             <div className={`max-w-[85%] rounded-lg px-3 py-2 ${message.senderRole === 'seller' ? 'bg-blue-700 text-white' : 'border border-gray-200 bg-white text-gray-700'}`}>
                               <p className={`mb-1 text-[10px] font-semibold ${message.senderRole === 'seller' ? 'text-blue-100' : 'text-gray-500'}`}>
@@ -817,24 +995,67 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                           </div>
                         ))}
                       </div>
-                      <form onSubmit={(event) => sendSellerReply(event, thread.threadId)} className="mt-3 flex flex-col gap-2 sm:flex-row">
+                      <form onSubmit={(event) => sendSellerReply(event, selectedMessageThread.threadId)} className="flex gap-2 border-t border-gray-100 p-3">
                         <textarea
                           required
                           maxLength={2000}
                           rows={2}
-                          value={messageReplyDrafts[thread.threadId] || ''}
-                          onChange={(event) => setMessageReplyDrafts((drafts) => ({ ...drafts, [thread.threadId]: event.target.value }))}
+                          value={messageReplyDrafts[selectedMessageThread.threadId] || ''}
+                          onChange={(event) => setMessageReplyDrafts((drafts) => ({ ...drafts, [selectedMessageThread.threadId]: event.target.value }))}
+                          aria-label={`Reply to ${selectedMessageAccount.senderName}`}
                           placeholder="Write a reply to this customer..."
-                          className="min-w-0 flex-1 rounded-md border border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                          className="min-w-0 flex-1 resize-none rounded-md border border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
                         />
-                        <button type="submit" disabled={Boolean(sendingMessageThreadId) || !(messageReplyDrafts[thread.threadId] || '').trim()} className="self-end rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
-                          {sendingMessageThreadId === thread.threadId ? 'Sending...' : 'Reply'}
+                        <button type="submit" disabled={Boolean(sendingMessageThreadId) || !(messageReplyDrafts[selectedMessageThread.threadId] || '').trim()} className="self-end rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
+                          {sendingMessageThreadId === selectedMessageThread.threadId ? 'Sending...' : 'Reply'}
                         </button>
                       </form>
-                    </article>
-                  );})}
+                    </section>
+                  ) : selectedMessageAccount ? (
+                    <section aria-label={`Conversations for ${selectedMessageAccount.senderName}`} className="flex min-h-[30rem] min-w-0 flex-col">
+                      <header className="flex items-center gap-3 border-b border-gray-100 px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMessageAccountId('')}
+                          aria-label="Back to customer accounts"
+                          className="rounded-md p-2 text-gray-500 hover:bg-gray-100"
+                        >
+                          <i className="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                        </button>
+                        <div className="min-w-0">
+                          <h3 className="truncate text-sm font-semibold text-gray-900">{selectedMessageAccount.senderName}</h3>
+                          <p className="truncate text-[11px] text-gray-500">{selectedMessageAccount.senderEmail} · {selectedMessageAccount.threads.length} conversation{selectedMessageAccount.threads.length === 1 ? '' : 's'}</p>
+                        </div>
+                      </header>
+                      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-gray-50 p-4">
+                        {selectedMessageAccount.threads.map((thread) => {
+                          const subject = thread.messages[0]?.productName || 'Product inquiry';
+                          return (
+                            <button
+                              key={thread.threadId}
+                              type="button"
+                              onClick={() => openMessageConversation(thread)}
+                              aria-label={`Open conversation about ${subject}${thread.unreadCount ? `, ${thread.unreadCount} unread` : ''}`}
+                              className="w-full rounded-lg border border-gray-200 bg-white p-4 text-left shadow-sm transition hover:border-blue-200 hover:bg-blue-50/40"
+                            >
+                              <span className="flex items-start justify-between gap-3">
+                                <span className="min-w-0 truncate text-sm font-semibold text-gray-900">{subject}</span>
+                                {thread.unreadCount > 0 && <span aria-label={`${thread.unreadCount} unread`} className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full bg-blue-600" />}
+                              </span>
+                              <span className="mt-1 block truncate text-xs text-gray-500">{thread.lastMessage.message}</span>
+                              <span className="mt-2 block text-[10px] text-gray-400">Last update {formatDate(thread.lastMessage.createdAt)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  ) : (
+                    <div className="hidden items-center justify-center p-8 text-center text-sm text-gray-400 md:flex">
+                      Select a customer to view their conversation titles.
+                    </div>
+                  )}
                 </div>
-              ) : <p className="p-5 text-sm text-gray-500">No customer messages yet. Product inquiries will appear here.</p>}
+              )}
             </section>
           )}
 

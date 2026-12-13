@@ -14,6 +14,15 @@ import { assignUnownedRegionalProducts } from './regional-products.js';
 import { findProvince, isOfficialLocation, listBarangayNames, listCityNames, listProvinceNames, listRegionTree } from './locations.js';
 import { productsWithLocation } from './product-queries.js';
 import { customerReviews, productReviews, saveReview, withScores } from './reviews.js';
+import { emailNotificationsEnabled, sendEmailNotification } from './email-notifications.js';
+import {
+  generatePasswordResetToken,
+  generatePasswordResetCode,
+  hashPasswordResetCode,
+  hashPasswordResetToken,
+  passwordResetCodeMatches,
+  passwordResetTokenMatches
+} from './password-reset.js';
 
 const serverDirectory = path.dirname(fileURLToPath(import.meta.url));
 const projectDirectory = path.resolve(serverDirectory, '..');
@@ -25,6 +34,10 @@ const sessionSecret = process.env.SESSION_SECRET || (!isProduction ? randomUUID(
 const appOrigin = process.env.APP_ORIGIN || 'http://localhost:5173';
 const allowedOrderStatuses = new Set(['pending', 'processing', 'shipped', 'delivered', 'cancelled']);
 const sellerOrderStatusRanks = { pending: 0, processing: 1, shipped: 2, delivered: 3 };
+const formatCurrency = (amount) => new Intl.NumberFormat('en-PH', {
+  style: 'currency',
+  currency: 'PHP'
+}).format(amount);
 const sellerDocumentFields = [
   { field: 'businessPermit', type: 'businessPermit' },
   { field: 'governmentId', type: 'governmentId' }
@@ -41,6 +54,97 @@ const profileImageUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 6, parts: 7 }
 }).single('profilePhoto');
+
+async function notifyOrderStatus(orderId, status, sellerStatus = '') {
+  const order = await db('orders').where({ id: orderId }).first();
+  if (!order) return;
+  const [customer, items] = await Promise.all([
+    db('users').where({ id: order.customer_user_id }).select('name', 'email', 'role').first(),
+    db('order_items').where({ order_id: order.id })
+  ]);
+  if (customer?.role !== 'customer') return;
+  let deliveryAddress = {};
+  try {
+    deliveryAddress = JSON.parse(order.delivery_address || '{}');
+  } catch (error) {
+    console.error(`Unable to read delivery address for order ${order.order_number}:`, error);
+  }
+  const recipient = deliveryAddress.email || customer?.email;
+  const statusLabel = status.charAt(0).toUpperCase() + status.slice(1);
+  const sellerUpdate = sellerStatus
+    ? `\nSeller fulfillment update: ${sellerStatus.charAt(0).toUpperCase() + sellerStatus.slice(1)}`
+    : '';
+  await createUserNotification(order.customer_user_id, 'customer', {
+    type: 'order.status',
+    title: `Order ${statusLabel}`,
+    message: `Order ${order.order_number} is now ${statusLabel}${sellerStatus ? `; a seller marked their items ${sellerStatus}` : ''}.`,
+    target: 'orders'
+  });
+  if (!recipient) return;
+  await sendEmailNotification({
+    to: recipient,
+    subject: `Order ${order.order_number} update: ${statusLabel}`,
+    text: [
+      `Hello ${deliveryAddress.name || customer?.name || 'Customer'},`,
+      '',
+      `Your order ${order.order_number} is now ${statusLabel}.${sellerUpdate}`,
+      `Order total: ${formatCurrency(order.total)}`,
+      `Items: ${items.map((item) => `${item.name} x ${item.quantity}`).join(', ')}`,
+      '',
+      'You can review your order in your E-Baligya account.'
+    ].join('\n')
+  });
+}
+
+async function notifyMessageRecipient(to, subject, senderName, message, context) {
+  if (!to) return;
+  await sendEmailNotification({
+    to,
+    subject,
+    text: [
+      `Hello,`,
+      '',
+      `${senderName} sent you a message${context ? ` about ${context}` : ''}:`,
+      '',
+      message,
+      '',
+      'Sign in to E-Baligya to view the conversation and reply.'
+    ].join('\n')
+  });
+}
+
+async function createUserNotification(userId, recipientRole, { type, title, message, target }) {
+  if (!userId) return;
+  try {
+    const user = await db('users').where({ id: userId }).select('role').first();
+    if (!user || user.role !== recipientRole) {
+      console.error(`Not creating ${recipientRole} notification for user ${userId} with role ${user?.role || 'unknown'}.`);
+      return;
+    }
+    await db('notifications').insert({
+      id: randomUUID(),
+      user_id: userId,
+      recipient_role: recipientRole,
+      type,
+      title: title.slice(0, 120),
+      message: message.slice(0, 500),
+      target,
+      created_at: new Date().toISOString(),
+      read_at: null
+    });
+  } catch (error) {
+    console.error('Failed to save an in-app notification:', error);
+  }
+}
+
+async function createNotificationsForUsers(userIds, recipientRole, notification) {
+  await Promise.all([...new Set(userIds)].map((userId) => createUserNotification(userId, recipientRole, notification)));
+}
+
+async function createAdminNotifications(notification) {
+  const adminIds = await db('users').where({ role: 'admin' }).pluck('id');
+  await createNotificationsForUsers(adminIds, 'admin', notification);
+}
 
 function parseSellerRegistrationDocuments(req, res, next) {
   sellerDocumentUpload(req, res, (error) => {
@@ -321,6 +425,7 @@ function sellerMessageResponse(message) {
   return {
     id: message.id,
     threadId: message.thread_id,
+    customerUserId: message.customer_user_id,
     senderRole: message.sender_role,
     productId: message.product_id,
     productName: message.product_name,
@@ -340,8 +445,10 @@ function supportMessageResponse(message) {
     senderUserId: message.sender_user_id,
     senderName: message.sender_name,
     senderEmail: message.sender_email,
+    subject: message.subject || (message.sender_role === 'seller' ? 'Seller support request' : 'Customer support request'),
     orderReference: message.order_reference,
     message: message.message,
+    resolvedAt: message.resolved_at || null,
     readAt: message.read_at,
     createdAt: message.created_at
   };
@@ -476,6 +583,12 @@ app.post('/api/messages', requireUser, requireRole('customer'), async (req, res)
     created_at: new Date().toISOString()
   };
   await db('seller_messages').insert(record);
+  await createUserNotification(sellerUserId, 'seller', {
+    type: 'message.product',
+    title: 'New customer message',
+    message: `${req.user.name} asked about ${product.name}.`,
+    target: 'messages'
+  });
   res.status(201).json({ message: sellerMessageResponse(record) });
 });
 
@@ -514,6 +627,12 @@ app.post('/api/customer/messages/:threadId/replies', requireUser, requireRole('c
     created_at: new Date().toISOString()
   };
   await db('seller_messages').insert(reply);
+  await createUserNotification(originalMessage.seller_user_id, 'seller', {
+    type: 'message.product',
+    title: 'New customer reply',
+    message: `${req.user.name} replied about ${originalMessage.product_name}.`,
+    target: 'messages'
+  });
   res.status(201).json({ message: sellerMessageResponse(reply) });
 });
 
@@ -532,12 +651,12 @@ app.patch('/api/customer/messages/:threadId/read', requireUser, requireRole('cus
   res.json({ message: sellerMessageResponse({ ...unreadReplies[0], read_at: readAt }) });
 });
 
-app.post('/api/support/messages', async (req, res) => {
-  const senderEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+app.post('/api/support/messages', requireUser, requireRole('customer'), async (req, res) => {
+  const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
   const messageText = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
   const orderReference = typeof req.body?.orderReference === 'string' ? req.body.orderReference.trim() : '';
-  if (senderEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(senderEmail)) {
-    return res.status(400).json({ error: 'Enter a valid contact email address.' });
+  if (!subject || subject.length > 180) {
+    return res.status(400).json({ error: 'Ticket title must be between 1 and 180 characters.' });
   }
   if (!messageText || messageText.length > 2000) {
     return res.status(400).json({ error: 'Message must be between 1 and 2000 characters.' });
@@ -546,10 +665,7 @@ app.post('/api/support/messages', async (req, res) => {
     return res.status(400).json({ error: 'Order reference must be 100 characters or fewer.' });
   }
 
-  const sender = req.session.userId ? await loadCurrentUser(req) : null;
-  if (sender && sender.role !== 'customer') {
-    return res.status(403).json({ error: 'Contact support messages are available to customers.' });
-  }
+  const sender = req.user;
   const messageId = randomUUID();
   const record = {
     id: messageId,
@@ -557,13 +673,28 @@ app.post('/api/support/messages', async (req, res) => {
     sender_user_id: sender?.id || null,
     sender_role: 'customer',
     sender_name: sender?.name || 'Customer',
-    sender_email: sender?.email || senderEmail,
+    sender_email: sender.email,
+    subject,
     order_reference: orderReference || null,
     message: messageText,
+    resolved_at: null,
     read_at: null,
     created_at: new Date().toISOString()
   };
   await db('support_messages').insert(record);
+  await createAdminNotifications({
+    type: 'message.support',
+    title: 'New customer support ticket',
+    message: `${record.sender_name}: ${subject}`,
+    target: 'support'
+  });
+  await notifyMessageRecipient(
+    process.env.ADMIN_EMAIL,
+    `New customer support ticket: ${subject}`,
+    record.sender_name,
+    messageText,
+    orderReference ? `order ${orderReference}` : ''
+  );
   res.status(201).json({ message: supportMessageResponse(record) });
 });
 
@@ -602,12 +733,23 @@ app.post('/api/customer/support/messages/:threadId/replies', requireUser, requir
     sender_role: 'customer',
     sender_name: req.user.name,
     sender_email: req.user.email,
+    subject: originalMessage.subject,
     order_reference: originalMessage.order_reference,
     message: messageText,
+    resolved_at: null,
     read_at: null,
     created_at: new Date().toISOString()
   };
+  if (originalMessage.resolved_at) {
+    await db('support_messages').where({ thread_id: originalMessage.thread_id }).update({ resolved_at: null });
+  }
   await db('support_messages').insert(reply);
+  await createAdminNotifications({
+    type: 'message.support',
+    title: 'Customer replied to support',
+    message: `${req.user.name}: ${messageText}`,
+    target: 'support'
+  });
   res.status(201).json({ message: supportMessageResponse(reply) });
 });
 
@@ -661,12 +803,27 @@ app.post('/api/seller/support/messages', requireUser, requireRole('seller'), asy
     sender_role: 'seller',
     sender_name: req.user.name,
     sender_email: req.user.email,
+    subject: 'Seller support request',
     order_reference: null,
     message: messageText,
+    resolved_at: null,
     read_at: null,
     created_at: new Date().toISOString()
   };
   await db('support_messages').insert(record);
+  await createAdminNotifications({
+    type: 'message.support',
+    title: 'New seller message',
+    message: `${req.user.name}: ${messageText}`,
+    target: 'support'
+  });
+  await notifyMessageRecipient(
+    process.env.ADMIN_EMAIL,
+    'New seller message for the administrator',
+    req.user.name,
+    messageText,
+    'seller support'
+  );
   res.status(201).json({ message: supportMessageResponse(record) });
 });
 
@@ -686,12 +843,20 @@ app.post('/api/seller/support/messages/:threadId/replies', requireUser, requireR
     sender_role: 'seller',
     sender_name: req.user.name,
     sender_email: req.user.email,
+    subject: originalMessage.subject,
     order_reference: originalMessage.order_reference,
     message: messageText,
+    resolved_at: originalMessage.resolved_at || null,
     read_at: null,
     created_at: new Date().toISOString()
   };
   await db('support_messages').insert(reply);
+  await createAdminNotifications({
+    type: 'message.support',
+    title: 'Seller replied to support',
+    message: `${req.user.name}: ${messageText}`,
+    target: 'support'
+  });
   res.status(201).json({ message: supportMessageResponse(reply) });
 });
 
@@ -715,6 +880,58 @@ app.get('/api/auth/me', async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+app.get('/api/notifications', requireUser, async (req, res) => {
+  const [notifications, unread] = await Promise.all([
+    db('notifications')
+      .where({ user_id: req.user.id, recipient_role: req.user.role })
+      .orderBy('created_at', 'desc')
+      .limit(50),
+    db('notifications')
+      .where({ user_id: req.user.id, recipient_role: req.user.role })
+      .whereNull('read_at')
+      .count({ count: '*' })
+      .first()
+  ]);
+  res.json({
+    notifications: notifications.map((notification) => ({
+      id: notification.id,
+      type: notification.type,
+      title: notification.title,
+      message: notification.message,
+      target: notification.target,
+      createdAt: notification.created_at,
+      readAt: notification.read_at,
+      isRead: Boolean(notification.read_at)
+    })),
+    unreadCount: Number(unread.count)
+  });
+});
+
+app.patch('/api/notifications/read-all', requireUser, async (req, res) => {
+  const readAt = new Date().toISOString();
+  await db('notifications')
+    .where({ user_id: req.user.id, recipient_role: req.user.role })
+    .whereNull('read_at')
+    .update({ read_at: readAt });
+  res.json({ readAt });
+});
+
+app.patch('/api/notifications/:notificationId/read', requireUser, async (req, res) => {
+  const readAt = new Date().toISOString();
+  const updated = await db('notifications')
+    .where({ id: req.params.notificationId, user_id: req.user.id, recipient_role: req.user.role })
+    .whereNull('read_at')
+    .update({ read_at: readAt });
+  if (!updated) {
+    const notification = await db('notifications')
+      .where({ id: req.params.notificationId, user_id: req.user.id, recipient_role: req.user.role })
+      .first('id', 'read_at');
+    if (!notification) return res.status(404).json({ error: 'Notification not found.' });
+    return res.json({ notificationId: notification.id, readAt: notification.read_at });
+  }
+  res.json({ notificationId: req.params.notificationId, readAt });
 });
 
 const authLimitOptions = {
@@ -878,6 +1095,169 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   req.session.userId = user.id;
   const freshUser = await loadCurrentUser(req);
   res.json({ user: publicUser(freshUser) });
+});
+
+const passwordResetRequestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many reset requests. Try again later.' }
+});
+const passwordResetConfirmLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many reset attempts. Try again later.' }
+});
+const passwordResetRequestMessage = emailNotificationsEnabled
+  ? 'If an account matches that email, a reset code will be sent. Check your inbox and spam folder.'
+  : 'Password reset email cannot be sent because SMTP is not configured. Ask the marketplace administrator to configure email delivery.';
+const invalidPasswordResetMessage = 'The reset code or reset session is invalid or expired.';
+
+app.post('/api/auth/password-reset/request', passwordResetRequestLimiter, async (req, res) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254) {
+    const user = await db('users').where({ email }).first('id', 'email', 'name');
+    if (user) {
+      const currentTime = Date.now();
+      const existingReset = await db('password_reset_codes').where({ user_id: user.id }).first();
+      const withinResendCooldown = existingReset
+        && !existingReset.verified_token_hash
+        && Date.parse(existingReset.expires_at) > currentTime
+        && currentTime - Date.parse(existingReset.created_at) < 60_000;
+      if (!withinResendCooldown) {
+        const code = generatePasswordResetCode();
+        const createdAt = new Date(currentTime).toISOString();
+        const expiresAt = new Date(currentTime + 10 * 60 * 1000).toISOString();
+        await db('password_reset_codes')
+          .insert({
+            user_id: user.id,
+            code_hash: hashPasswordResetCode(user.id, code, sessionSecret),
+            created_at: createdAt,
+            expires_at: expiresAt,
+            attempts: 0,
+            verified_token_hash: null,
+            verified_token_expires_at: null
+          })
+          .onConflict('user_id')
+          .merge(['code_hash', 'created_at', 'expires_at', 'attempts', 'verified_token_hash', 'verified_token_expires_at']);
+        await sendEmailNotification({
+          to: user.email,
+          subject: 'Your E-Baligya password reset code',
+          text: [
+            `Hello ${user.name},`,
+            '',
+            `Your password reset code is ${code}.`,
+            'This code expires in 10 minutes and can be used only once.',
+            'If you did not request a password reset, you can ignore this email.'
+          ].join('\n')
+        });
+      }
+    }
+  }
+  res.status(202).json({
+    message: passwordResetRequestMessage,
+    emailDeliveryAvailable: emailNotificationsEnabled
+  });
+});
+
+app.post('/api/auth/password-reset/verify', passwordResetConfirmLimiter, async (req, res) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || !/^\d{6}$/.test(code)) {
+    return res.status(400).json({ error: invalidPasswordResetMessage });
+  }
+
+  const user = await db('users').where({ email }).first('id', 'email', 'name');
+  const rawToken = generatePasswordResetToken();
+  const tokenExpiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const verification = user ? await db.transaction(async (trx) => {
+    let resetQuery = trx('password_reset_codes').where({ user_id: user.id });
+    if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') {
+      resetQuery = resetQuery.forUpdate();
+    }
+    const reset = await resetQuery.first();
+    if (
+      !reset
+      || Date.parse(reset.expires_at) <= Date.now()
+      || reset.attempts >= 5
+      || reset.verified_token_hash
+    ) return false;
+    if (!passwordResetCodeMatches(user.id, code, reset.code_hash, sessionSecret)) {
+      await trx('password_reset_codes').where({ user_id: user.id }).increment('attempts', 1);
+      return false;
+    }
+    await trx('password_reset_codes').where({ user_id: user.id }).update({
+      verified_token_hash: hashPasswordResetToken(user.id, rawToken, sessionSecret),
+      verified_token_expires_at: tokenExpiresAt
+    });
+    return true;
+  }) : null;
+  if (!verification) return res.status(400).json({ error: invalidPasswordResetMessage });
+
+  res.json({ resetToken: rawToken, message: 'Your email has been verified. You can now choose a new password.' });
+});
+
+app.post('/api/auth/password-reset/confirm', passwordResetConfirmLimiter, async (req, res) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const resetToken = typeof req.body?.resetToken === 'string' ? req.body.resetToken : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254 || !/^[A-Za-z0-9_-]{43}$/.test(resetToken)) {
+    return res.status(400).json({ error: invalidPasswordResetMessage });
+  }
+  if (password.length < 6 || Buffer.byteLength(password, 'utf8') > 72) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters and no more than 72 UTF-8 bytes.' });
+  }
+
+  const user = await db('users').where({ email }).first('id', 'email', 'name');
+  if (!user) return res.status(400).json({ error: invalidPasswordResetMessage });
+  const passwordHash = await bcrypt.hash(password, 12);
+  const resetCompleted = await db.transaction(async (trx) => {
+    let resetQuery = trx('password_reset_codes').where({ user_id: user.id });
+    if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') {
+      resetQuery = resetQuery.forUpdate();
+    }
+    const reset = await resetQuery.first();
+    if (
+      !reset
+      || Date.parse(reset.expires_at) <= Date.now()
+      || reset.attempts >= 5
+      || !reset.verified_token_hash
+      || !reset.verified_token_expires_at
+      || Date.parse(reset.verified_token_expires_at) <= Date.now()
+      || !passwordResetTokenMatches(user.id, resetToken, reset.verified_token_hash, sessionSecret)
+    ) {
+      return false;
+    }
+
+    await trx('users').where({ id: user.id }).update({
+      password_hash: passwordHash,
+      updated_at: new Date().toISOString()
+    });
+    await trx('password_reset_codes').where({ user_id: user.id }).delete();
+
+    const sessions = await trx('sessions').select('sid', 'sess');
+    const userSessionIds = sessions
+      .filter((record) => JSON.parse(record.sess).userId === user.id)
+      .map((record) => record.sid);
+    if (userSessionIds.length) await trx('sessions').whereIn('sid', userSessionIds).delete();
+    return true;
+  });
+  if (!resetCompleted) return res.status(400).json({ error: invalidPasswordResetMessage });
+
+  await sendEmailNotification({
+    to: user.email,
+    subject: 'Your E-Baligya password was changed',
+    text: [
+      `Hello ${user.name},`,
+      '',
+      'Your E-Baligya password was changed successfully.',
+      'If you did not make this change, contact the marketplace administrator immediately.'
+    ].join('\n')
+  });
+  res.json({ message: 'Your password has been updated. You can now sign in.' });
 });
 
 app.post('/api/auth/logout', requireUser, async (req, res) => {
@@ -1179,7 +1559,55 @@ app.post('/api/orders/checkout', requireUser, requireRole('customer'), async (re
     throw error;
   }
   const order = await db('orders').where({ id: orderId }).first();
-  return res.status(201).json({ order: orderResponse(order, orderItems) });
+  const responseOrder = orderResponse(order, orderItems);
+  const customerEmail = responseOrder.deliveryAddress.email || req.user.email;
+  const sellerIds = orderItems.map((item) => item.seller_user_id).filter(Boolean);
+  await Promise.all([
+    createUserNotification(req.user.id, 'customer', {
+      type: 'order.created',
+      title: 'Order placed successfully',
+      message: `Order ${orderNumber} is awaiting processing.`,
+      target: 'orders'
+    }),
+    createAdminNotifications({
+      type: 'order.created',
+      title: 'New order received',
+      message: `${req.user.name} placed order ${orderNumber}.`,
+      target: 'orders'
+    }),
+    createNotificationsForUsers(sellerIds, 'seller', {
+      type: 'order.created',
+      title: 'New order includes your products',
+      message: `Order ${orderNumber} includes products from your store.`,
+      target: 'orders'
+    }),
+    sendEmailNotification({
+      to: customerEmail,
+      subject: `We received your order ${orderNumber}`,
+      text: [
+        `Hello ${responseOrder.deliveryAddress.name || req.user.name},`,
+        '',
+        `Your order ${orderNumber} was placed successfully and is awaiting processing.`,
+        `Items: ${orderItems.map((item) => `${item.name} x ${item.quantity}`).join(', ')}`,
+        `Subtotal: ${formatCurrency(order.subtotal)}`,
+        `Shipping: ${formatCurrency(order.shipping_fee)}`,
+        `Total: ${formatCurrency(order.total)}`,
+        '',
+        'You can review your order in your E-Baligya account.'
+      ].join('\n')
+    }),
+    sendEmailNotification({
+      to: process.env.ADMIN_EMAIL,
+      subject: `New order received: ${orderNumber}`,
+      text: [
+        `A new order was placed by ${req.user.name} (${req.user.email}).`,
+        `Order: ${orderNumber}`,
+        `Items: ${orderItems.map((item) => `${item.name} x ${item.quantity}`).join(', ')}`,
+        `Total: ${formatCurrency(order.total)}`
+      ].join('\n')
+    })
+  ]);
+  return res.status(201).json({ order: responseOrder });
 });
 
 app.post('/api/seller/products', requireUser, requireRole('seller'), parseSellerProductImage, async (req, res) => {
@@ -1350,6 +1778,7 @@ app.patch('/api/seller/orders/:orderId/status', requireUser, requireRole('seller
     if (error.status) return res.status(error.status).json({ error: error.message });
     throw error;
   }
+  await notifyOrderStatus(updatedOrder.id, updatedOrder.orderStatus, status);
   res.json({ order: updatedOrder });
 });
 
@@ -1388,6 +1817,12 @@ app.post('/api/seller/messages/:threadId/replies', requireUser, requireRole('sel
     created_at: new Date().toISOString()
   };
   await db('seller_messages').insert(reply);
+  await createUserNotification(originalMessage.customer_user_id, 'customer', {
+    type: 'message.product',
+    title: 'New seller reply',
+    message: `${req.user.name} replied about ${originalMessage.product_name}.`,
+    target: 'messages'
+  });
   res.status(201).json({ message: sellerMessageResponse(reply) });
 });
 
@@ -1412,7 +1847,7 @@ app.patch('/api/seller/messages/:threadId/read', requireUser, requireRole('selle
 
 app.get('/api/admin/support/messages', requireUser, requireRole('admin'), async (req, res) => {
   const [messages, unread] = await Promise.all([
-    db('support_messages').orderBy('created_at', 'asc').limit(1000),
+    db('support_messages').orderBy('created_at', 'asc'),
     db('support_messages').whereIn('sender_role', ['customer', 'seller']).whereNull('read_at').count({ count: '*' }).first()
   ]);
   res.json({
@@ -1443,13 +1878,52 @@ app.post('/api/admin/support/messages/:threadId/replies', requireUser, requireRo
     sender_role: 'admin',
     sender_name: req.user.name,
     sender_email: req.user.email,
+    subject: originalMessage.subject,
     order_reference: originalMessage.order_reference,
     message: messageText,
+    resolved_at: originalMessage.resolved_at || null,
     read_at: null,
     created_at: new Date().toISOString()
   };
   await db('support_messages').insert(reply);
+  await createUserNotification(originalMessage.sender_user_id, originalMessage.sender_role, {
+    type: 'message.support',
+    title: 'New administrator reply',
+    message: messageText,
+    target: originalMessage.sender_role === 'seller' ? 'admin' : 'messages'
+  });
+  await notifyMessageRecipient(
+    originalMessage.sender_email,
+    originalMessage.sender_role === 'seller' ? 'Administrator replied to your seller message' : 'Administrator replied to your support request',
+    req.user.name,
+    messageText,
+    originalMessage.order_reference ? `order ${originalMessage.order_reference}` : ''
+  );
   res.status(201).json({ message: supportMessageResponse(reply) });
+});
+
+app.patch('/api/admin/support/messages/:threadId/status', requireUser, requireRole('admin'), async (req, res) => {
+  if (typeof req.body?.resolved !== 'boolean') {
+    return res.status(400).json({ error: 'Ticket resolution status must be true or false.' });
+  }
+  const requesterMessage = await db('support_messages')
+    .where({ thread_id: req.params.threadId })
+    .whereIn('sender_role', ['customer', 'seller'])
+    .orderBy('created_at', 'asc')
+    .first();
+  if (!requesterMessage) return res.status(404).json({ error: 'Support ticket not found.' });
+
+  const resolvedAt = req.body.resolved ? new Date().toISOString() : null;
+  await db('support_messages')
+    .where({ thread_id: req.params.threadId })
+    .update({ resolved_at: resolvedAt });
+  await createUserNotification(requesterMessage.sender_user_id, requesterMessage.sender_role, {
+    type: 'message.support.status',
+    title: req.body.resolved ? 'Support ticket resolved' : 'Support ticket reopened',
+    message: `${requesterMessage.subject || 'Your support request'} has been marked ${req.body.resolved ? 'resolved' : 'open'}.`,
+    target: requesterMessage.sender_role === 'seller' ? 'admin' : 'messages'
+  });
+  res.json({ threadId: req.params.threadId, resolvedAt });
 });
 
 app.patch('/api/admin/support/messages/:threadId/read', requireUser, requireRole('admin'), async (req, res) => {
@@ -1499,6 +1973,7 @@ app.get('/api/admin/orders', requireUser, requireRole('admin'), async (req, res)
     ]);
     result.push({
       ...orderResponse(order, items),
+      customerUserId: order.customer_user_id,
       customerName: customer?.name || '',
       customerEmail: customer?.email || ''
     });
@@ -1510,12 +1985,14 @@ app.patch('/api/admin/orders/:orderId/status', requireUser, requireRole('admin')
   const { status } = req.body || {};
   if (!allowedOrderStatuses.has(status)) return res.status(400).json({ error: 'Invalid order status.' });
   let updatedOrder;
+  let previousStatus;
   try {
     await db.transaction(async (trx) => {
       let orderQuery = trx('orders').where({ id: req.params.orderId });
       if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') orderQuery = orderQuery.forUpdate();
       const order = await orderQuery.first();
       if (!order) throw Object.assign(new Error('Order not found.'), { status: 404 });
+      previousStatus = order.status;
       if (!['paid', 'demo'].includes(order.payment_status) && ['processing', 'shipped', 'delivered'].includes(status)) {
         throw Object.assign(new Error('Only demo orders can be processed in this school-project checkout.'), { status: 409 });
       }
@@ -1546,6 +2023,7 @@ app.patch('/api/admin/orders/:orderId/status', requireUser, requireRole('admin')
     if (error.status) return res.status(error.status).json({ error: error.message });
     throw error;
   }
+  if (previousStatus !== status) await notifyOrderStatus(updatedOrder.id, status);
   res.json({ order: updatedOrder });
 });
 
@@ -1740,10 +2218,12 @@ app.patch('/api/admin/sellers/:sellerId/status', requireUser, requireRole('admin
   const { status } = req.body || {};
   if (!['approved', 'rejected', 'pending'].includes(status)) return res.status(400).json({ error: 'Invalid seller status.' });
   const updatedAt = new Date().toISOString();
+  let previousStatus;
   try {
     await db.transaction(async (trx) => {
       const sellerProfile = await trx('seller_profiles').where({ user_id: req.params.sellerId }).first();
       if (!sellerProfile) throw Object.assign(new Error('Seller account not found.'), { status: 404 });
+      previousStatus = sellerProfile.status;
       await trx('seller_profiles').where({ user_id: req.params.sellerId }).update({
         status,
         updated_at: updatedAt
@@ -1757,7 +2237,109 @@ app.patch('/api/admin/sellers/:sellerId/status', requireUser, requireRole('admin
     if (error.status) return res.status(error.status).json({ error: error.message });
     throw error;
   }
+  if (previousStatus !== status) {
+    const seller = await db('users').where({ id: req.params.sellerId }).select('email', 'name').first();
+    const statusLabel = status.charAt(0).toUpperCase() + status.slice(1);
+    await createUserNotification(req.params.sellerId, 'seller', {
+      type: 'seller.status',
+      title: `Seller application ${statusLabel.toLowerCase()}`,
+      message: status === 'approved'
+        ? 'Your seller account is approved. You can now manage your store and orders.'
+        : `An administrator updated your application to ${statusLabel}.`,
+      target: 'overview'
+    });
+    if (seller?.email) {
+      await sendEmailNotification({
+        to: seller.email,
+        subject: `Your E-Baligya seller application is ${status}`,
+        text: [
+          `Hello ${seller.name},`,
+          '',
+          `An administrator has updated your seller application to ${statusLabel}.`,
+          status === 'approved'
+            ? 'Your seller account is approved. Sign in to manage your store and orders.'
+            : 'Sign in to E-Baligya or contact the marketplace administrator for more information.'
+        ].join('\n')
+      });
+    }
+  }
   res.json({ sellerId: req.params.sellerId, status });
+});
+
+app.delete('/api/admin/sellers/:sellerId', requireUser, requireRole('admin'), async (req, res) => {
+  const sellerId = req.params.sellerId;
+  const removedSellerData = await db.transaction(async (trx) => {
+    let sellerQuery = trx('seller_profiles')
+      .join('users', 'seller_profiles.user_id', 'users.id')
+      .where({ 'seller_profiles.user_id': sellerId, 'users.role': 'seller' })
+      .select('users.id', 'users.profile_image');
+    if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') {
+      sellerQuery = sellerQuery.forUpdate();
+    }
+    const seller = await sellerQuery.first();
+    if (!seller) return null;
+
+    const documents = await trx('seller_documents')
+      .where({ seller_user_id: sellerId })
+      .select('storage_name');
+    const updatedAt = new Date().toISOString();
+    await trx('products').where({ seller_user_id: sellerId }).update({
+      seller_user_id: null,
+      status: 'suspended',
+      updated_at: updatedAt
+    });
+    await trx('seller_messages').where({ seller_user_id: sellerId }).update({ seller_user_id: null });
+
+    const sessions = await trx('sessions').select('sid', 'sess');
+    const sellerSessionIds = sessions
+      .filter((record) => JSON.parse(record.sess).userId === sellerId)
+      .map((record) => record.sid);
+    if (sellerSessionIds.length) await trx('sessions').whereIn('sid', sellerSessionIds).delete();
+
+    await trx('seller_documents').where({ seller_user_id: sellerId }).delete();
+    await trx('seller_profiles').where({ user_id: sellerId }).delete();
+    await trx('users').where({ id: sellerId }).delete();
+    return { documents, profileImage: seller.profile_image };
+  });
+  if (!removedSellerData) return res.status(404).json({ error: 'Seller account not found.' });
+
+  const cleanupFailures = [];
+  for (const { storage_name: storageName } of removedSellerData.documents) {
+    if (!/^[\da-f-]{36}\.(pdf|jpg|png)$/.test(storageName)) {
+      cleanupFailures.push(storageName);
+      console.error(`Skipped cleanup of invalid seller document name for deleted account ${sellerId}.`);
+      continue;
+    }
+    try {
+      await unlink(path.join(sellerDocumentsDirectory, storageName));
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        cleanupFailures.push(storageName);
+        console.error(`Could not remove seller document for deleted account ${sellerId}:`, error);
+      }
+    }
+  }
+  if (removedSellerData.profileImage) {
+    if (!/^[\da-f-]{36}\.(jpg|png|webp)$/.test(removedSellerData.profileImage)) {
+      cleanupFailures.push(removedSellerData.profileImage);
+      console.error(`Skipped cleanup of invalid profile image name for deleted seller ${sellerId}.`);
+    } else {
+      try {
+        await unlink(path.join(profileImagesDirectory, removedSellerData.profileImage));
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          cleanupFailures.push(removedSellerData.profileImage);
+          console.error(`Could not remove profile image for deleted seller ${sellerId}:`, error);
+        }
+      }
+    }
+  }
+  res.json({
+    sellerId,
+    warning: cleanupFailures.length
+      ? 'Seller account was removed, but some stored documents could not be deleted.'
+      : undefined
+  });
 });
 
 app.get('/api/admin/products', requireUser, requireRole('admin'), async (req, res) => {
@@ -1797,6 +2379,169 @@ app.get('/api/admin/customers', requireUser, requireRole('admin'), async (req, r
     .select('id', 'email', 'name', 'phone', 'created_at')
     .orderBy('created_at', 'desc');
   res.json({ customers });
+});
+
+app.patch('/api/admin/customers/:customerId', requireUser, requireRole('admin'), async (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+  if (name.length < 2 || name.length > 160) {
+    return res.status(400).json({ error: 'Customer name must be between 2 and 160 characters.' });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    return res.status(400).json({ error: 'Enter a valid customer email address.' });
+  }
+  if (!isValidPhone(phone) || phone.length > 40) {
+    return res.status(400).json({ error: 'Enter a valid Philippine mobile number.' });
+  }
+
+  try {
+    const updatedCustomer = await db.transaction(async (trx) => {
+      let customerQuery = trx('users').where({ id: req.params.customerId, role: 'customer' });
+      if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') {
+        customerQuery = customerQuery.forUpdate();
+      }
+      const customer = await customerQuery.first();
+      if (!customer) throw Object.assign(new Error('Customer account not found.'), { status: 404 });
+
+      const [firstName, ...lastNameParts] = name.split(/\s+/);
+      await trx('users').where({ id: customer.id }).update({
+        name,
+        first_name: firstName.slice(0, 80),
+        last_name: lastNameParts.join(' ').slice(0, 80),
+        email,
+        phone,
+        updated_at: new Date().toISOString()
+      });
+      return trx('users').where({ id: customer.id })
+        .select('id', 'email', 'name', 'phone', 'created_at')
+        .first();
+    });
+    res.json({ customer: updatedCustomer });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE' || error.code === '23505') {
+      return res.status(409).json({ error: 'Another account already uses this email address.' });
+    }
+    throw error;
+  }
+});
+
+app.patch('/api/admin/customers/:customerId/password', requireUser, requireRole('admin'), async (req, res) => {
+  const { password } = req.body || {};
+  if (typeof password !== 'string' || password.length < 6 || Buffer.byteLength(password, 'utf8') > 72) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters and no more than 72 bytes.' });
+  }
+  const passwordHash = await bcrypt.hash(password, 12);
+  const updatedAt = new Date().toISOString();
+  try {
+    await db.transaction(async (trx) => {
+      let customerQuery = trx('users').where({ id: req.params.customerId, role: 'customer' });
+      if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') {
+        customerQuery = customerQuery.forUpdate();
+      }
+      const customer = await customerQuery.select('id').first();
+      if (!customer) throw Object.assign(new Error('Customer account not found.'), { status: 404 });
+
+      await trx('users').where({ id: customer.id }).update({ password_hash: passwordHash, updated_at: updatedAt });
+      await trx('password_reset_codes').where({ user_id: customer.id }).delete();
+      const sessions = await trx('sessions').select('sid', 'sess');
+      const customerSessionIds = sessions
+        .filter((record) => JSON.parse(record.sess).userId === customer.id)
+        .map((record) => record.sid);
+      if (customerSessionIds.length) await trx('sessions').whereIn('sid', customerSessionIds).delete();
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
+  res.status(204).end();
+});
+
+app.delete('/api/admin/customers/:customerId', requireUser, requireRole('admin'), async (req, res) => {
+  const customerId = req.params.customerId;
+  const deletedEmail = `deleted-${customerId}@deleted.invalid`;
+  const deletedPassword = await bcrypt.hash(randomUUID(), 12);
+  let profileImage = '';
+
+  try {
+    await db.transaction(async (trx) => {
+      let customerQuery = trx('users').where({ id: customerId, role: 'customer' });
+      if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') {
+        customerQuery = customerQuery.forUpdate();
+      }
+      const customer = await customerQuery.select('id', 'profile_image').first();
+      if (!customer) throw Object.assign(new Error('Customer account not found.'), { status: 404 });
+      profileImage = customer.profile_image || '';
+
+      const orders = await trx('orders').where({ customer_user_id: customerId }).select('id', 'delivery_address');
+      for (const order of orders) {
+        const address = JSON.parse(order.delivery_address || '{}');
+        await trx('orders').where({ id: order.id }).update({
+          delivery_address: JSON.stringify({
+            ...address,
+            name: 'Deleted Customer',
+            phone: '',
+            email: '',
+            address: '',
+            barangay: '',
+            city: '',
+            province: '',
+            deliveryNotes: ''
+          })
+        });
+      }
+
+      await trx('seller_messages')
+        .where({ customer_user_id: customerId, sender_role: 'customer' })
+        .update({ sender_name: 'Deleted Customer', sender_email: 'deleted@deleted.invalid' });
+      await trx('support_messages')
+        .where({ sender_user_id: customerId, sender_role: 'customer' })
+        .update({ sender_name: 'Deleted Customer', sender_email: 'deleted@deleted.invalid' });
+      await trx('customer_addresses').where({ customer_user_id: customerId }).delete();
+      await trx('notifications').where({ user_id: customerId }).delete();
+      await trx('password_reset_codes').where({ user_id: customerId }).delete();
+
+      const sessions = await trx('sessions').select('sid', 'sess');
+      const customerSessionIds = sessions
+        .filter((record) => JSON.parse(record.sess).userId === customerId)
+        .map((record) => record.sid);
+      if (customerSessionIds.length) await trx('sessions').whereIn('sid', customerSessionIds).delete();
+
+      await trx('users').where({ id: customerId }).update({
+        email: deletedEmail,
+        name: 'Deleted Customer',
+        first_name: '',
+        last_name: '',
+        phone: '',
+        profile_image: '',
+        password_hash: deletedPassword,
+        role: 'deleted',
+        updated_at: new Date().toISOString()
+      });
+    });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
+
+  let warning;
+  if (profileImage) {
+    if (!/^[\da-f-]{36}\.(jpg|png|webp)$/.test(profileImage)) {
+      warning = 'The customer account was anonymized, but its profile photo could not be removed.';
+      console.error(`Skipped cleanup of invalid profile image name for deleted customer ${customerId}.`);
+    } else {
+      try {
+        await unlink(path.join(profileImagesDirectory, profileImage));
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          warning = 'The customer account was anonymized, but its profile photo could not be removed.';
+          console.error(`Could not remove profile image for deleted customer ${customerId}:`, error);
+        }
+      }
+    }
+  }
+  res.json({ customerId, warning });
 });
 
 if (isProduction) {

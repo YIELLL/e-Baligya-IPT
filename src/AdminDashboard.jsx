@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import PhilippineSun from './PhilippineSun';
 import SalesOverview from './SalesOverview.jsx';
 import LocationFields from './LocationFields.jsx';
-import { groupMessageThreads } from './messageThreads.js';
+import NotificationBell from './NotificationBell.jsx';
+import { groupSupportAccounts } from './messageThreads.js';
 import { isFinalOrderStatus, toCsvCell } from './orderUtils.js';
 
 const formatPeso = (amount) =>
@@ -39,9 +40,14 @@ export default function AdminDashboard({
   onProductStatusChange,
   onSellerStatusChange,
   onSellerUpdate,
+  onSellerDelete,
   onSellerPasswordReset,
+  onCustomerUpdate,
+  onCustomerPasswordReset,
+  onCustomerDelete,
   onSupportMessageRead,
   onSupportMessageReply,
+  onSupportTicketStatusChange,
   onTrackOrder,
   onRefresh,
   onBackToShop,
@@ -58,6 +64,8 @@ export default function AdminDashboard({
   const [stockDrafts, setStockDrafts] = useState({});
   const [supportReplyDrafts, setSupportReplyDrafts] = useState({});
   const [sendingSupportReply, setSendingSupportReply] = useState('');
+  const [selectedSupportAccountId, setSelectedSupportAccountId] = useState('');
+  const [selectedSupportTicketId, setSelectedSupportTicketId] = useState('');
   const [notice, setNotice] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButtonRef = useRef(null);
@@ -69,17 +77,28 @@ export default function AdminDashboard({
   const [sellerEditMode, setSellerEditMode] = useState(false);
   const [sellerSaveError, setSellerSaveError] = useState('');
   const [savingSeller, setSavingSeller] = useState(false);
+  const [sellerPendingDelete, setSellerPendingDelete] = useState(null);
+  const [sellerDeleteError, setSellerDeleteError] = useState('');
+  const [deletingSeller, setDeletingSeller] = useState(false);
   const [passwordResetOpen, setPasswordResetOpen] = useState(false);
   const [passwordResetDraft, setPasswordResetDraft] = useState('');
   const [passwordConfirmation, setPasswordConfirmation] = useState('');
   const [passwordResetError, setPasswordResetError] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [customerEditDraft, setCustomerEditDraft] = useState(null);
+  const [customerEditMode, setCustomerEditMode] = useState(false);
+  const [customerSaveError, setCustomerSaveError] = useState('');
+  const [savingCustomer, setSavingCustomer] = useState(false);
+  const [customerPasswordResetOpen, setCustomerPasswordResetOpen] = useState(false);
+  const [customerPasswordDraft, setCustomerPasswordDraft] = useState('');
+  const [customerPasswordConfirmation, setCustomerPasswordConfirmation] = useState('');
+  const [customerPasswordError, setCustomerPasswordError] = useState('');
+  const [savingCustomerPassword, setSavingCustomerPassword] = useState(false);
+  const [customerPendingDelete, setCustomerPendingDelete] = useState(null);
+  const [customerDeleteError, setCustomerDeleteError] = useState('');
+  const [deletingCustomer, setDeletingCustomer] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const [readNotificationIds, setReadNotificationIds] = useState([]);
-  const [newOrderNotifications, setNewOrderNotifications] = useState([]);
-  const [statusNotifications, setStatusNotifications] = useState([]);
-  const [readStatusNotificationIds, setReadStatusNotificationIds] = useState([]);
   const previousOrderIds = useRef(new Set(orders.map((order) => order.id)));
 
   const tabItems = [
@@ -102,10 +121,6 @@ export default function AdminDashboard({
     if (newOrders.length) {
       const text = `${newOrders.length} new order${newOrders.length === 1 ? '' : 's'} received.`;
       setNotice((current) => current?.isError ? current : { text });
-      setNewOrderNotifications((current) => [
-        ...current,
-        ...newOrders.filter((order) => !current.some((item) => item.id === order.id))
-      ].slice(-10));
     }
   }, [orders]);
 
@@ -136,12 +151,6 @@ export default function AdminDashboard({
       [order.id, order.customer, order.region, order.status].join(' ').toLowerCase().includes(needle)
     );
   }, [orders, query]);
-  const notificationOrders = orders.slice(0, 5);
-  const unreadNotificationCount = newOrderNotifications.filter((order) =>
-    !readNotificationIds.includes(order.id)
-  ).length + statusNotifications.filter((notification) =>
-    !readStatusNotificationIds.includes(notification.id)
-  ).length;
   const supportUnreadCount = supportMessages.filter((message) =>
     ['customer', 'seller'].includes(message.senderRole) && !message.readAt
   ).length;
@@ -164,7 +173,10 @@ export default function AdminDashboard({
 
   const customerRows = useMemo(() => {
     const accountCustomers = registeredCustomers.map((customer) => {
-      const customerOrders = orders.filter((order) => order.customerEmail?.toLowerCase() === customer.email.toLowerCase());
+      const customerOrders = orders.filter((order) =>
+        order.customerUserId === customer.id
+        || (!order.customerUserId && order.customerEmail?.toLowerCase() === customer.email.toLowerCase())
+      );
       return {
         ...customer,
         orders: customerOrders.length,
@@ -178,19 +190,42 @@ export default function AdminDashboard({
       !needle || [customer.name, customer.email].join(' ').toLowerCase().includes(needle)
     );
   }, [registeredCustomers, orders, query]);
-  const supportThreads = useMemo(() => groupMessageThreads(supportMessages, 'admin'), [supportMessages]);
-  const filteredSupportThreads = useMemo(() => {
+  const supportAccounts = useMemo(() => groupSupportAccounts(supportMessages), [supportMessages]);
+  const supportTicketCount = supportAccounts.reduce((count, account) => count + account.threads.length, 0);
+  const filteredSupportAccounts = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return supportThreads;
-    return supportThreads.filter((thread) =>
-      thread.messages.some((message) =>
-        [message.senderName, message.senderEmail, message.orderReference, message.message]
-          .join(' ')
-          .toLowerCase()
-          .includes(needle)
-      )
+    if (!needle) return supportAccounts;
+    return supportAccounts.filter((account) =>
+      [
+        account.senderName,
+        account.senderEmail,
+        account.senderRole,
+        ...account.threads.flatMap((thread) => thread.messages.flatMap((message) => [
+          message.subject,
+          message.orderReference,
+          message.message
+        ]))
+      ].join(' ').toLowerCase().includes(needle)
     );
-  }, [supportThreads, query]);
+  }, [supportAccounts, query]);
+  const selectedSupportAccount = filteredSupportAccounts.find((account) => account.accountId === selectedSupportAccountId) || null;
+  const selectedSupportTicket = selectedSupportAccount?.threads.find((thread) => thread.threadId === selectedSupportTicketId) || null;
+
+  const openSupportAccount = (account) => {
+    setSelectedSupportAccountId(account.accountId);
+    setSelectedSupportTicketId('');
+  };
+
+  const openSupportTicket = async (thread) => {
+    setSelectedSupportTicketId(thread.threadId);
+    if (!onSupportMessageRead) return;
+    if (!thread.unreadCount) return;
+    try {
+      await onSupportMessageRead(thread.threadId);
+    } catch (error) {
+      notifyError(error.message);
+    }
+  };
 
   const sendSupportReply = async (event, threadId) => {
     event.preventDefault();
@@ -208,6 +243,19 @@ export default function AdminDashboard({
     }
   };
 
+  const updateSupportTicketStatus = async (threadId, resolved) => {
+    if (!onSupportTicketStatusChange) {
+      notifyError('Ticket status updates are unavailable right now.');
+      return;
+    }
+    try {
+      await onSupportTicketStatusChange(threadId, resolved);
+      notify(resolved ? 'Ticket marked as resolved.' : 'Ticket reopened.');
+    } catch (error) {
+      notifyError(error.message);
+    }
+  };
+
   const updateOrderStatus = async (orderId, status) => {
     const currentStatus = orders.find((order) => order.id === orderId)?.status;
     if (isFinalOrderStatus(currentStatus)) {
@@ -221,13 +269,6 @@ export default function AdminDashboard({
       notifyError(error.message);
       return;
     }
-    const changedAt = new Date();
-    setStatusNotifications((items) => [{
-      id: `${orderId}-${changedAt.getTime()}`,
-      orderId,
-      status,
-      time: changedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-    }, ...items].slice(0, 5));
     notify(`Order ${orderId} moved to ${status}.`);
   };
 
@@ -270,6 +311,25 @@ export default function AdminDashboard({
       notify(`${partner.storeName || partner.name} changed to ${status}.`);
     } catch (error) {
       notifyError(error.message);
+    }
+  };
+
+  const deleteSellerAccount = async () => {
+    if (!sellerPendingDelete || deletingSeller) return;
+    if (typeof onSellerDelete !== 'function') {
+      setSellerDeleteError('Seller deletion is unavailable right now.');
+      return;
+    }
+    setDeletingSeller(true);
+    setSellerDeleteError('');
+    try {
+      const warning = await onSellerDelete(sellerPendingDelete.id);
+      setSellerPendingDelete(null);
+      notify(warning || `${sellerPendingDelete.storeName || sellerPendingDelete.name} was removed. Its products are unpublished and historical records are retained.`);
+    } catch (error) {
+      setSellerDeleteError(error.message);
+    } finally {
+      setDeletingSeller(false);
     }
   };
 
@@ -351,6 +411,101 @@ export default function AdminDashboard({
       setSellerSaveError(error.message);
     } finally {
       setSavingSeller(false);
+    }
+  };
+
+  const openCustomerDetails = (customer) => {
+    setSelectedCustomer(customer);
+    setCustomerEditDraft({
+      name: customer.name || '',
+      email: customer.email || '',
+      phone: customer.phone || ''
+    });
+    setCustomerEditMode(false);
+    setCustomerSaveError('');
+    setCustomerPasswordResetOpen(false);
+    setCustomerPasswordDraft('');
+    setCustomerPasswordConfirmation('');
+    setCustomerPasswordError('');
+  };
+
+  const closeCustomerDetails = () => {
+    if (savingCustomer || savingCustomerPassword) return;
+    setSelectedCustomer(null);
+    setCustomerPasswordResetOpen(false);
+    setCustomerPasswordDraft('');
+    setCustomerPasswordConfirmation('');
+    setCustomerPasswordError('');
+  };
+
+  const saveCustomerDetails = async (event) => {
+    event.preventDefault();
+    if (!selectedCustomer || !customerEditDraft) return;
+    if (typeof onCustomerUpdate !== 'function') {
+      setCustomerSaveError('Customer editing is unavailable right now.');
+      return;
+    }
+    setSavingCustomer(true);
+    setCustomerSaveError('');
+    try {
+      const updatedCustomer = await onCustomerUpdate(selectedCustomer.id, customerEditDraft);
+      setSelectedCustomer(updatedCustomer);
+      setCustomerEditDraft({
+        name: updatedCustomer.name || '',
+        email: updatedCustomer.email || '',
+        phone: updatedCustomer.phone || ''
+      });
+      setCustomerEditMode(false);
+      notify(`Customer details updated for ${updatedCustomer.name}.`);
+    } catch (error) {
+      setCustomerSaveError(error.message);
+    } finally {
+      setSavingCustomer(false);
+    }
+  };
+
+  const resetCustomerPassword = async (event) => {
+    event.preventDefault();
+    if (!selectedCustomer) return;
+    if (customerPasswordDraft !== customerPasswordConfirmation) {
+      setCustomerPasswordError('The passwords do not match.');
+      return;
+    }
+    if (typeof onCustomerPasswordReset !== 'function') {
+      setCustomerPasswordError('Customer password reset is unavailable right now.');
+      return;
+    }
+    setSavingCustomerPassword(true);
+    setCustomerPasswordError('');
+    try {
+      await onCustomerPasswordReset(selectedCustomer.id, customerPasswordDraft);
+      notify(`Password reset for ${selectedCustomer.email}. The customer must sign in again.`);
+      setCustomerPasswordResetOpen(false);
+      setCustomerPasswordDraft('');
+      setCustomerPasswordConfirmation('');
+    } catch (error) {
+      setCustomerPasswordError(error.message);
+    } finally {
+      setSavingCustomerPassword(false);
+    }
+  };
+
+  const deleteCustomerAccount = async () => {
+    if (!customerPendingDelete || deletingCustomer) return;
+    if (typeof onCustomerDelete !== 'function') {
+      setCustomerDeleteError('Customer deletion is unavailable right now.');
+      return;
+    }
+    setDeletingCustomer(true);
+    setCustomerDeleteError('');
+    try {
+      const warning = await onCustomerDelete(customerPendingDelete.id);
+      setCustomerPendingDelete(null);
+      notify(warning || `${customerPendingDelete.name}’s account was removed and its historical records were anonymized.`);
+    } catch (error) {
+      setCustomerDeleteError(error.message);
+    } finally {
+      setDeletingCustomer(false);
     }
   };
 
@@ -487,139 +642,16 @@ export default function AdminDashboard({
                 />
               </div>
             )}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  const opening = !notificationsOpen;
-                  setNotificationsOpen(opening);
-                  if (opening) {
-                    setReadNotificationIds((ids) => Array.from(new Set([
-                      ...ids,
-                      ...newOrderNotifications.map((order) => order.id)
-                    ])));
-                    setReadStatusNotificationIds((ids) => Array.from(new Set([
-                      ...ids,
-                      ...statusNotifications.map((notification) => notification.id)
-                    ])));
-                  }
-                }}
-                className="relative grid h-9 w-9 place-items-center rounded-md border border-gray-200 text-gray-500 hover:bg-gray-50"
-                aria-label="Notifications"
-                aria-expanded={notificationsOpen}
-                aria-controls="admin-notifications"
-              >
-                <i className="fa-solid fa-bell text-sm"></i>
-                {unreadNotificationCount > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white" aria-label={`${unreadNotificationCount} unread notifications`}>
-                    {unreadNotificationCount}
-                  </span>
-                )}
-              </button>
-              {notificationsOpen && (
-                <section id="admin-notifications" className="absolute right-0 top-full z-[60] mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-gray-200 bg-white shadow-xl" aria-label="Notifications">
-                  <div className="border-b border-gray-100 px-4 py-3">
-                    <h2 className="text-sm font-semibold text-gray-900">Notifications</h2>
-                    <p className="mt-0.5 text-[11px] text-gray-500">
-                      {newOrderNotifications.length > 0
-                        ? `${newOrderNotifications.length} new order${newOrderNotifications.length === 1 ? '' : 's'} received`
-                        : statusNotifications.length > 0 ? 'Order status updates' : 'Recent order activity'}
-                    </p>
-                  </div>
-                  <div className="max-h-80 overflow-y-auto">
-                    {newOrderNotifications.length ? newOrderNotifications.slice().reverse().map((order) => (
-                      <button
-                        key={`new-${order.id}`}
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('orders');
-                          setQuery(order.id);
-                          setNotificationsOpen(false);
-                        }}
-                        className="flex w-full items-start gap-3 border-b border-gray-100 bg-blue-50/40 px-4 py-3 text-left hover:bg-blue-50"
-                      >
-                        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700">
-                          <i className="fa-solid fa-bag-shopping" aria-hidden="true"></i>
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs font-semibold text-gray-900">
-                            {readNotificationIds.includes(order.id) ? 'Order placed' : 'New order placed'}
-                          </span>
-                          <span className="mt-0.5 block truncate text-[11px] text-gray-600">
-                            {order.orderNumber || order.id} · {order.customer || 'Customer'} · {formatPeso(order.total || 0)}
-                          </span>
-                          <span className="mt-1 block text-[10px] text-gray-400">{order.date}</span>
-                        </span>
-                        {!readNotificationIds.includes(order.id) && <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-blue-600" aria-label="Unread" />}
-                      </button>
-                    )) : null}
-                    {statusNotifications.map((notification) => {
-                      const order = orders.find((item) => item.id === notification.orderId);
-                      return (
-                      <button
-                        key={notification.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('orders');
-                          setQuery(notification.orderId);
-                          setNotificationsOpen(false);
-                        }}
-                        className="flex w-full items-start gap-3 border-b border-gray-100 px-4 py-3 text-left hover:bg-gray-50"
-                      >
-                        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-700">
-                          <i className="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs font-semibold text-gray-900">Order status updated</span>
-                          <span className="mt-0.5 block truncate text-[11px] text-gray-500">
-                            {notification.orderId}{order?.customer ? ` · ${order.customer}` : ''} is now {notification.status}
-                          </span>
-                          <span className="mt-1 block text-[10px] text-gray-400">{notification.time}</span>
-                        </span>
-                        <i className="fa-solid fa-chevron-right mt-2 text-[10px] text-gray-400" aria-hidden="true"></i>
-                      </button>
-                    );})}
-                    {!newOrderNotifications.length && notificationOrders.length ? notificationOrders.map((order) => (
-                      <button
-                        key={order.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('orders');
-                          setQuery(order.id);
-                          setNotificationsOpen(false);
-                        }}
-                        className="flex w-full items-start gap-3 border-b border-gray-100 px-4 py-3 text-left last:border-b-0 hover:bg-gray-50"
-                      >
-                        <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${order.status === 'Pending' ? 'bg-amber-50 text-amber-700' : 'bg-blue-50 text-blue-700'}`}>
-                          <i className={`fa-solid ${order.status === 'Pending' ? 'fa-clock' : 'fa-box'}`} aria-hidden="true"></i>
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-xs font-semibold text-gray-900">
-                            {order.status === 'Pending' ? 'Pending order needs processing' : `Order ${order.status.toLowerCase()}`}
-                          </span>
-                          <span className="mt-0.5 block truncate text-[11px] text-gray-500">{order.id} · {order.customer}</span>
-                          <span className="mt-1 block text-[10px] text-gray-400">{order.date}</span>
-                        </span>
-                        <i className="fa-solid fa-chevron-right mt-2 text-[10px] text-gray-400" aria-hidden="true"></i>
-                      </button>
-                    )) : !newOrderNotifications.length && !statusNotifications.length && (
-                      <p className="px-4 py-6 text-center text-xs text-gray-500">No orders to show yet.</p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTab('orders');
-                      setQuery('');
-                      setNotificationsOpen(false);
-                    }}
-                    className="w-full border-t border-gray-100 px-4 py-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
-                  >
-                    View all orders
-                  </button>
-                </section>
-              )}
-            </div>
+            <NotificationBell onNavigate={(target) => {
+              const targetTab = ({
+                orders: 'orders',
+                support: 'support',
+                products: 'products',
+                sellers: 'msmes'
+              })[target] || 'overview';
+              setActiveTab(targetTab);
+              setQuery('');
+            }} />
             <div className="flex items-center gap-2">
               <button type="button" onClick={refreshDashboard} disabled={refreshing} className="rounded-md border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-60">
                 <i className={`fa-solid ${refreshing ? 'fa-spinner fa-spin' : 'fa-rotate-right'} mr-1.5`}></i>{refreshing ? 'Refreshing' : 'Refresh'}
@@ -756,7 +788,7 @@ export default function AdminDashboard({
               <div className="border-b border-gray-100 px-5 py-4"><h2 className="text-sm font-semibold text-gray-900">MSME Partners</h2><p className="mt-0.5 text-xs text-gray-400">{msmes.length} registered partners</p></div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-gray-100 bg-gray-50 text-[10px] uppercase tracking-wider text-gray-400"><tr><th className="px-5 py-3">Partner</th><th className="px-5 py-3">Location</th><th className="px-5 py-3">Documents</th><th className="px-5 py-3">Products</th><th className="px-5 py-3">Contact</th><th className="px-5 py-3">Status</th><th className="px-5 py-3">Details</th></tr></thead>
+                  <thead className="border-b border-gray-100 bg-gray-50 text-[10px] uppercase tracking-wider text-gray-400"><tr><th className="px-5 py-3">Partner</th><th className="px-5 py-3">Location</th><th className="px-5 py-3">Documents</th><th className="px-5 py-3">Products</th><th className="px-5 py-3">Contact</th><th className="px-5 py-3">Status</th><th className="px-5 py-3">Actions</th></tr></thead>
                   <tbody className="divide-y divide-gray-100">
                     {filteredSellers.map((partner) => (
                       <tr key={partner.id} className="hover:bg-gray-50">
@@ -797,9 +829,22 @@ export default function AdminDashboard({
                           </select>
                         </td>
                         <td className="px-5 py-4">
-                          <button type="button" onClick={() => openSellerDetails(partner)} className="whitespace-nowrap rounded-md border border-gray-200 px-3 py-1.5 font-semibold text-gray-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700">
-                            View / edit
-                          </button>
+                          <div className="flex flex-wrap gap-2">
+                            <button type="button" onClick={() => openSellerDetails(partner)} className="whitespace-nowrap rounded-md border border-gray-200 px-3 py-1.5 font-semibold text-gray-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700">
+                              View / edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSellerPendingDelete(partner);
+                                setSellerDeleteError('');
+                              }}
+                              aria-label={`Delete ${partner.storeName || partner.name}`}
+                              className="whitespace-nowrap rounded-md border border-red-200 px-3 py-1.5 font-semibold text-red-700 hover:bg-red-50"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -815,7 +860,7 @@ export default function AdminDashboard({
               <div className="border-b border-gray-100 px-5 py-4"><h2 className="text-sm font-semibold text-gray-900">Customers</h2><p className="mt-0.5 text-xs text-gray-400">{customerRows.length} buyer accounts and purchase activity</p></div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-gray-100 bg-gray-50 text-[10px] uppercase tracking-wider text-gray-400"><tr><th className="px-5 py-3">Customer</th><th className="px-5 py-3">Orders</th><th className="px-5 py-3">Total Spent</th><th className="px-5 py-3">Order Receipts</th></tr></thead>
+                  <thead className="border-b border-gray-100 bg-gray-50 text-[10px] uppercase tracking-wider text-gray-400"><tr><th className="px-5 py-3">Customer</th><th className="px-5 py-3">Orders</th><th className="px-5 py-3">Total Spent</th><th className="px-5 py-3">Order Receipts</th><th className="px-5 py-3">Account</th></tr></thead>
                   <tbody className="divide-y divide-gray-100">
                     {customerRows.map((customer) => (
                       <tr key={customer.email} className="hover:bg-gray-50">
@@ -848,6 +893,19 @@ export default function AdminDashboard({
                             );}) : <span className="text-[10px] text-gray-400">No orders yet</span>}
                           </div>
                         </td>
+                        <td className="px-5 py-4">
+                          <div className="flex flex-wrap gap-1.5">
+                            <button type="button" onClick={() => openCustomerDetails(customer)} className="rounded-md border border-gray-200 bg-white px-3 py-2 text-[10px] font-semibold text-gray-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700">
+                              Manage
+                            </button>
+                            <button type="button" onClick={() => {
+                              setCustomerPendingDelete(customer);
+                              setCustomerDeleteError('');
+                            }} className="rounded-md border border-red-200 bg-white px-3 py-2 text-[10px] font-semibold text-red-700 hover:bg-red-50">
+                              Delete
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -861,88 +919,161 @@ export default function AdminDashboard({
             <section className="overflow-hidden rounded-lg border border-gray-200 bg-white">
               <div className="flex flex-col gap-2 border-b border-gray-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <h2 className="text-sm font-semibold text-gray-900">Support and seller inbox</h2>
-                  <p className="mt-0.5 text-xs text-gray-400">{supportThreads.length} conversations · {supportUnreadCount} unread</p>
+                  <h2 className="text-sm font-semibold text-gray-900">Support Inbox</h2>
+                  <p className="mt-0.5 text-xs text-gray-400">{supportAccounts.length} accounts · {supportTicketCount} tickets · {supportUnreadCount} unread</p>
                 </div>
               </div>
-              <div className="divide-y divide-gray-100">
-                {filteredSupportThreads.map((thread) => {
-                  const requesterMessage = thread.messages.find((message) => ['customer', 'seller'].includes(message.senderRole));
+              <div className="grid min-h-[30rem] md:grid-cols-[minmax(13rem,0.8fr)_minmax(0,1.8fr)]">
+                <nav aria-label="Support accounts" className={`divide-y divide-gray-100 overflow-y-auto border-r border-gray-100 ${selectedSupportAccount ? 'hidden md:block' : ''}`}>
+                  {filteredSupportAccounts.map((account) => {
+                    const selected = account.accountId === selectedSupportAccountId;
+                    return (
+                      <button
+                        key={account.accountId}
+                        type="button"
+                        onClick={() => openSupportAccount(account)}
+                        aria-label={`Open support history for ${account.senderName}${account.unreadCount ? `, ${account.unreadCount} unread` : ''}`}
+                        aria-current={selected ? 'true' : undefined}
+                        className={`flex min-h-14 w-full items-center justify-between gap-3 px-4 py-3 text-left transition ${selected ? 'bg-blue-50 text-blue-900' : 'bg-white text-gray-800 hover:bg-gray-50'}`}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-semibold">{account.senderName}</span>
+                          <span className="mt-0.5 block text-[10px] text-gray-400">{account.threads.length} ticket{account.threads.length === 1 ? '' : 's'}</span>
+                        </span>
+                        {account.unreadCount > 0 && <span aria-label={`${account.unreadCount} unread`} className="h-2.5 w-2.5 shrink-0 rounded-full bg-blue-600" />}
+                      </button>
+                    );
+                  })}
+                  {!filteredSupportAccounts.length && (
+                    <div className="px-4 py-12 text-center text-sm text-gray-400">
+                      {supportMessages.length ? 'No accounts match your search.' : 'No support tickets yet.'}
+                    </div>
+                  )}
+                </nav>
+                {selectedSupportTicket ? (() => {
+                  const requesterMessage = selectedSupportTicket.messages.find((message) => ['customer', 'seller'].includes(message.senderRole));
                   const requesterRole = requesterMessage?.senderRole || 'customer';
                   const canReply = Boolean(requesterMessage?.senderUserId);
+                  const resolved = Boolean(selectedSupportTicket.lastMessage.resolvedAt);
+                  const subject = requesterMessage?.subject || 'Customer support request';
                   return (
-                  <article key={thread.threadId} className="p-5">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-semibold text-gray-900">{requesterMessage?.senderName || 'Customer'}</h3>
-                          <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
-                            {requesterRole === 'seller' ? 'Seller' : 'Customer'}
-                          </span>
-                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${thread.unreadCount ? 'bg-blue-50 text-blue-700' : 'bg-gray-100 text-gray-500'}`}>
-                            {thread.unreadCount ? `${thread.unreadCount} new` : 'Read'}
-                          </span>
-                        </div>
-                        <p className="mt-1 break-all text-xs text-blue-700">{requesterMessage?.senderEmail}</p>
-                        <p className="mt-1 text-[10px] text-gray-400">
-                          {new Date(thread.lastMessage.createdAt).toLocaleString()}
-                          {requesterMessage?.orderReference ? ` · Order ${requesterMessage.orderReference}` : ''}
-                        </p>
-                      </div>
-                      {thread.unreadCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await onSupportMessageRead?.(thread.threadId);
-                              notify('Support conversation marked as read.');
-                            } catch (error) {
-                              notifyError(error.message);
-                            }
-                          }}
-                          className="shrink-0 rounded-md border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
-                        >
-                          Mark as read
-                        </button>
-                      )}
-                    </div>
-                    <div className="mt-4 max-h-80 space-y-3 overflow-y-auto rounded-lg bg-gray-50 p-3">
-                      {thread.messages.map((message) => (
-                        <div key={message.id} className={`flex ${message.senderRole === 'admin' ? 'justify-end' : 'justify-start'}`}>
-                          <div className={`max-w-[85%] rounded-lg px-3 py-2 ${message.senderRole === 'admin' ? 'bg-blue-700 text-white' : 'border border-gray-200 bg-white text-gray-700'}`}>
-                            <p className={`mb-1 text-[10px] font-semibold ${message.senderRole === 'admin' ? 'text-blue-100' : 'text-gray-500'}`}>
-                              {message.senderRole === 'admin' ? 'You' : message.senderName} · {new Date(message.createdAt).toLocaleString()}
-                            </p>
-                            <p className="whitespace-pre-wrap break-words text-xs leading-relaxed">{message.message}</p>
+                    <section aria-label={`Ticket conversation: ${subject}`} className="flex min-h-[30rem] min-w-0 flex-col">
+                      <header className="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-3">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSupportTicketId('')}
+                            aria-label="Back to ticket titles"
+                            className="rounded-md p-2 text-gray-500 hover:bg-gray-100 md:hidden"
+                          >
+                            <i className="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                          </button>
+                          <div className="min-w-0">
+                            <h3 className="truncate text-sm font-semibold text-gray-900">{subject}</h3>
+                            <p className="truncate text-[10px] text-gray-500">{selectedSupportAccount.senderName} · {selectedSupportAccount.senderEmail}</p>
                           </div>
                         </div>
-                      ))}
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold ${resolved ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+                            {resolved ? 'Resolved' : 'Open'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => updateSupportTicketStatus(selectedSupportTicket.threadId, !resolved)}
+                            className="rounded-md border border-gray-200 px-2.5 py-1.5 text-[10px] font-semibold text-gray-700 hover:bg-gray-50"
+                          >
+                            {resolved ? 'Reopen' : 'Mark resolved'}
+                          </button>
+                        </div>
+                      </header>
+                      <div aria-label={`Messages for ${subject}`} className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-gray-50 p-4">
+                        {selectedSupportTicket.messages.map((message) => (
+                          <div key={message.id} className={`flex ${message.senderRole === 'admin' ? 'justify-end' : 'justify-start'}`}>
+                            <div className={`max-w-[85%] rounded-lg px-3 py-2 ${message.senderRole === 'admin' ? 'bg-blue-700 text-white' : 'border border-gray-200 bg-white text-gray-700'}`}>
+                              <p className={`mb-1 text-[10px] font-semibold ${message.senderRole === 'admin' ? 'text-blue-100' : 'text-gray-500'}`}>
+                                {message.senderRole === 'admin' ? 'You' : message.senderName} · {new Date(message.createdAt).toLocaleString()}
+                              </p>
+                              <p className="whitespace-pre-wrap break-words text-xs leading-relaxed">{message.message}</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      {canReply ? (
+                        <form onSubmit={(event) => sendSupportReply(event, selectedSupportTicket.threadId)} className="flex gap-2 border-t border-gray-100 p-3">
+                          <textarea
+                            required
+                            maxLength={2000}
+                            rows={2}
+                            value={supportReplyDrafts[selectedSupportTicket.threadId] || ''}
+                            onChange={(event) => setSupportReplyDrafts((drafts) => ({ ...drafts, [selectedSupportTicket.threadId]: event.target.value }))}
+                            aria-label={`Reply to ${selectedSupportAccount.senderName} about ${subject}`}
+                            placeholder={`Reply to this ${requesterRole}...`}
+                            className="min-w-0 flex-1 resize-none rounded-md border border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                          />
+                          <button
+                            type="submit"
+                            disabled={Boolean(sendingSupportReply) || !(supportReplyDrafts[selectedSupportTicket.threadId] || '').trim()}
+                            className="self-end rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+                          >
+                            {sendingSupportReply === selectedSupportTicket.threadId ? 'Sending...' : 'Reply'}
+                          </button>
+                        </form>
+                      ) : (
+                        <p className="border-t border-gray-100 bg-white px-4 py-3 text-xs text-gray-600">
+                          This historical request is not linked to an active account and cannot receive in-app replies.
+                        </p>
+                      )}
+                    </section>
+                  );
+                })() : selectedSupportAccount ? (
+                  <section aria-label={`Tickets for ${selectedSupportAccount.senderName}`} className="flex min-h-[30rem] min-w-0 flex-col">
+                    <header className="flex items-center gap-3 border-b border-gray-100 px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSupportAccountId('')}
+                        aria-label="Back to support accounts"
+                        className="rounded-md p-2 text-gray-500 hover:bg-gray-100 md:hidden"
+                      >
+                        <i className="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                      </button>
+                      <div className="min-w-0">
+                        <h3 className="truncate text-sm font-semibold text-gray-900">{selectedSupportAccount.senderName}</h3>
+                        <p className="truncate text-[11px] text-gray-500">
+                          {selectedSupportAccount.senderRole === 'seller' ? 'Seller' : 'Customer'} · {selectedSupportAccount.senderEmail}
+                        </p>
+                      </div>
+                    </header>
+                    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-gray-50 p-4">
+                      {selectedSupportAccount.threads.map((thread) => {
+                        const requesterMessage = thread.messages.find((message) => ['customer', 'seller'].includes(message.senderRole));
+                        const subject = requesterMessage?.subject || 'Customer support request';
+                        const resolved = Boolean(thread.lastMessage.resolvedAt);
+                        return (
+                          <button
+                            key={thread.threadId}
+                            type="button"
+                            onClick={() => openSupportTicket(thread)}
+                            aria-label={`Open ticket: ${subject}${thread.unreadCount ? `, ${thread.unreadCount} unread` : ''}`}
+                            className="w-full rounded-lg border border-gray-200 bg-white p-4 text-left shadow-sm transition hover:border-blue-200 hover:bg-blue-50/40"
+                          >
+                            <span className="flex items-start justify-between gap-3">
+                              <span className="min-w-0 break-words text-sm font-semibold text-gray-900">{subject}</span>
+                              {thread.unreadCount > 0 && <span aria-label={`${thread.unreadCount} unread`} className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full bg-blue-600" />}
+                            </span>
+                            <span className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-gray-500">
+                              <span>{requesterMessage?.orderReference ? `Order ${requesterMessage.orderReference} · ` : ''}Last update {new Date(thread.lastMessage.createdAt).toLocaleString()}</span>
+                              <span className={`rounded-full border px-2 py-0.5 font-semibold ${resolved ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+                                {resolved ? 'Resolved' : 'Open'}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
-                    {canReply ? (
-                      <form onSubmit={(event) => sendSupportReply(event, thread.threadId)} className="mt-3 flex flex-col gap-2 sm:flex-row">
-                        <textarea
-                          required
-                          maxLength={2000}
-                          rows={2}
-                          value={supportReplyDrafts[thread.threadId] || ''}
-                          onChange={(event) => setSupportReplyDrafts((drafts) => ({ ...drafts, [thread.threadId]: event.target.value }))}
-                          placeholder={`Write a reply to this ${requesterRole}...`}
-                          className="min-w-0 flex-1 rounded-md border border-gray-200 bg-white px-3 py-2 text-xs text-gray-900 focus:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
-                        />
-                        <button type="submit" disabled={Boolean(sendingSupportReply) || !(supportReplyDrafts[thread.threadId] || '').trim()} className="self-end rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
-                          {sendingSupportReply === thread.threadId ? 'Sending...' : 'Reply'}
-                        </button>
-                      </form>
-                    ) : (
-                      <p className="mt-3 rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-600">
-                        This request came from a guest account. In-app replies require a registered account; email replies are not configured.
-                      </p>
-                    )}
-                  </article>
-                );})}
-                {!filteredSupportThreads.length && (
-                  <div className="py-12 text-center text-sm text-gray-400">
-                    {supportMessages.length ? 'No messages match your search.' : 'No support or seller messages yet.'}
+                  </section>
+                ) : (
+                  <div className="hidden items-center justify-center p-8 text-center text-sm text-gray-400 md:flex">
+                    Select an account to view ticket titles.
                   </div>
                 )}
               </div>
@@ -1119,6 +1250,179 @@ export default function AdminDashboard({
                 </div>
               </div>
             )}
+          </section>
+        </div>
+      )}
+      {selectedCustomer && customerEditDraft && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-gray-950/60 p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeCustomerDetails();
+          }}
+        >
+          <section role="dialog" aria-modal="true" aria-labelledby="customer-details-title" className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl bg-white shadow-2xl">
+            <div className="flex items-start justify-between border-b border-gray-100 px-5 py-4">
+              <div>
+                <h2 id="customer-details-title" className="text-base font-semibold text-gray-900">{customerEditMode ? 'Edit customer information' : 'Customer account'}</h2>
+                <p className="mt-1 text-xs text-gray-500">Manage this customer’s contact details and sign-in password.</p>
+              </div>
+              <button type="button" onClick={closeCustomerDetails} disabled={savingCustomer || savingCustomerPassword} aria-label="Close customer details" className="rounded-md px-2 py-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-50">
+                <i className="fa-solid fa-xmark" aria-hidden="true"></i>
+              </button>
+            </div>
+            {customerEditMode ? (
+              <form onSubmit={saveCustomerDetails} className="space-y-4 p-5">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {[
+                    ['name', 'Full name', 'text', 160],
+                    ['email', 'Email address', 'email', 254],
+                    ['phone', 'Phone number', 'tel', 40]
+                  ].map(([field, label, type, maxLength]) => (
+                    <label key={field} className={`block text-xs font-semibold text-gray-700 ${field === 'name' ? 'sm:col-span-2' : ''}`}>
+                      {label}
+                      <input
+                        required
+                        type={type}
+                        value={customerEditDraft[field]}
+                        onChange={(event) => setCustomerEditDraft((draft) => ({ ...draft, [field]: event.target.value }))}
+                        maxLength={maxLength}
+                        autoComplete={field === 'name' ? 'name' : field === 'email' ? 'email' : 'tel'}
+                        className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                      />
+                    </label>
+                  ))}
+                </div>
+                {customerSaveError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{customerSaveError}</p>}
+                <div className="flex justify-end gap-2 border-t border-gray-100 pt-4">
+                  <button type="button" onClick={() => {
+                    setCustomerEditMode(false);
+                    setCustomerSaveError('');
+                    setCustomerEditDraft({
+                      name: selectedCustomer.name || '',
+                      email: selectedCustomer.email || '',
+                      phone: selectedCustomer.phone || ''
+                    });
+                  }} disabled={savingCustomer} className="rounded-md border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50">Cancel</button>
+                  <button type="submit" disabled={savingCustomer} className="rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60">{savingCustomer ? 'Saving…' : 'Save changes'}</button>
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-5 p-5">
+                <dl className="grid gap-4 sm:grid-cols-2">
+                  {[
+                    ['Full name', selectedCustomer.name],
+                    ['Email address', selectedCustomer.email],
+                    ['Phone number', selectedCustomer.phone],
+                    ['Account created', selectedCustomer.created_at ? new Date(selectedCustomer.created_at).toLocaleDateString('en-PH') : '']
+                  ].map(([label, value]) => (
+                    <div key={label}>
+                      <dt className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">{label}</dt>
+                      <dd className="mt-1 break-words text-sm font-medium text-gray-800">{value || 'Not provided'}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <section className="rounded-lg border border-gray-200 bg-gray-50 p-4">
+                  <h3 className="text-xs font-semibold text-gray-800">Customer password</h3>
+                  <p className="mt-1 text-xs leading-relaxed text-gray-500">Set a new password if the customer cannot sign in. The current password is never shown.</p>
+                  {customerPasswordResetOpen ? (
+                    <form onSubmit={resetCustomerPassword} className="mt-3 space-y-3">
+                      <label className="block text-xs font-semibold text-gray-700">
+                        New password
+                        <input required type="password" minLength={6} maxLength={72} autoComplete="new-password" value={customerPasswordDraft} onChange={(event) => setCustomerPasswordDraft(event.target.value)} className="mt-1 w-full rounded-md border border-gray-200 bg-white px-3 py-2.5 text-sm font-normal focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+                      </label>
+                      <label className="block text-xs font-semibold text-gray-700">
+                        Confirm new password
+                        <input required type="password" minLength={6} maxLength={72} autoComplete="new-password" value={customerPasswordConfirmation} onChange={(event) => setCustomerPasswordConfirmation(event.target.value)} className="mt-1 w-full rounded-md border border-gray-200 bg-white px-3 py-2.5 text-sm font-normal focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+                      </label>
+                      {customerPasswordError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{customerPasswordError}</p>}
+                      <div className="flex justify-end gap-2">
+                        <button type="button" onClick={() => {
+                          setCustomerPasswordResetOpen(false);
+                          setCustomerPasswordDraft('');
+                          setCustomerPasswordConfirmation('');
+                          setCustomerPasswordError('');
+                        }} disabled={savingCustomerPassword} className="rounded-md border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-60">Cancel</button>
+                        <button type="submit" disabled={savingCustomerPassword} className="rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60">{savingCustomerPassword ? 'Resetting…' : 'Set new password'}</button>
+                      </div>
+                    </form>
+                  ) : (
+                    <button type="button" onClick={() => {
+                      setCustomerPasswordResetOpen(true);
+                      setCustomerPasswordError('');
+                    }} className="mt-3 rounded-md border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100">Reset password</button>
+                  )}
+                </section>
+                <div className="flex justify-end border-t border-gray-100 pt-4">
+                  <button type="button" onClick={() => {
+                    setCustomerEditMode(true);
+                    setCustomerSaveError('');
+                    setCustomerPasswordResetOpen(false);
+                    setCustomerPasswordDraft('');
+                    setCustomerPasswordConfirmation('');
+                  }} disabled={savingCustomerPassword} className="rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60">Edit details</button>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+      {customerPendingDelete && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-gray-950/60 p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !deletingCustomer) setCustomerPendingDelete(null);
+          }}
+        >
+          <section role="alertdialog" aria-modal="true" aria-labelledby="customer-delete-title" aria-describedby="customer-delete-description" className="w-full max-w-md rounded-xl bg-white p-5 shadow-2xl">
+            <h2 id="customer-delete-title" className="text-base font-semibold text-gray-900">Delete customer account?</h2>
+            <p id="customer-delete-description" className="mt-2 text-sm leading-relaxed text-gray-600">
+              This disables {customerPendingDelete.name}’s sign-in, removes their profile and saved addresses, and anonymizes contact and delivery details. Order totals, items, reviews, and conversation history remain. Message text itself is retained.
+            </p>
+            {customerDeleteError && <p role="alert" className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{customerDeleteError}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setCustomerPendingDelete(null)} disabled={deletingCustomer} className="rounded-md border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60">Cancel</button>
+              <button type="button" onClick={deleteCustomerAccount} disabled={deletingCustomer} className="rounded-md bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:cursor-wait disabled:opacity-60">{deletingCustomer ? 'Deleting…' : 'Delete customer'}</button>
+            </div>
+          </section>
+        </div>
+      )}
+      {sellerPendingDelete && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-gray-950/60 p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !deletingSeller) setSellerPendingDelete(null);
+          }}
+        >
+          <section
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="seller-delete-title"
+            aria-describedby="seller-delete-description"
+            className="w-full max-w-md rounded-xl bg-white p-5 shadow-2xl"
+          >
+            <h2 id="seller-delete-title" className="text-base font-semibold text-gray-900">Delete MSME seller?</h2>
+            <p id="seller-delete-description" className="mt-2 text-sm leading-relaxed text-gray-600">
+              This permanently removes {sellerPendingDelete.storeName || sellerPendingDelete.name}’s seller account and sign-in. Their products will be unpublished and unassigned; past orders and support or seller conversations will be kept as history. Verification documents and the profile photo will be removed.
+            </p>
+            {sellerDeleteError && <p role="alert" className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{sellerDeleteError}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSellerPendingDelete(null)}
+                disabled={deletingSeller}
+                className="rounded-md border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={deleteSellerAccount}
+                disabled={deletingSeller}
+                className="rounded-md bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:cursor-wait disabled:opacity-60"
+              >
+                {deletingSeller ? 'Deleting…' : 'Delete seller'}
+              </button>
+            </div>
           </section>
         </div>
       )}

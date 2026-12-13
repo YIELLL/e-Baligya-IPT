@@ -1,4 +1,30 @@
 export const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
+export const completeGmailAddress = (email) => {
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized || /\s/.test(normalized)) return normalized;
+
+  const atIndex = normalized.indexOf('@');
+  if (atIndex < 0) return `${normalized}@gmail.com`;
+
+  const localPart = normalized.slice(0, atIndex);
+  const typedSuffix = normalized.slice(atIndex);
+  const gmailSuffix = '@gmail.com';
+  return localPart && gmailSuffix.startsWith(typedSuffix)
+    ? `${localPart}${gmailSuffix}`
+    : normalized;
+};
+export const getGmailSuffixSuggestion = (email) => {
+  const value = String(email || '');
+  if (!value || /\s/.test(value)) return '';
+
+  const atIndex = value.indexOf('@');
+  const localPart = atIndex < 0 ? value : value.slice(0, atIndex);
+  const typedSuffix = atIndex < 0 ? '' : value.slice(atIndex).toLowerCase();
+  const gmailSuffix = '@gmail.com';
+  if (!localPart || !gmailSuffix.startsWith(typedSuffix)) return '';
+
+  return gmailSuffix.slice(typedSuffix.length);
+};
 export const isValidPhilippinePhone = (phone) => {
   const digits = String(phone || '').replace(/\D/g, '');
   return /^09\d{9}$/.test(digits) || /^639\d{9}$/.test(digits);

@@ -5,6 +5,7 @@ import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import bcrypt from 'bcryptjs';
+import { hashPasswordResetCode, hashPasswordResetToken } from '../server/password-reset.js';
 
 const sqlitePath = path.join(tmpdir(), `e-baligya-${randomUUID()}.sqlite`);
 const sellerDocumentsPath = path.join(tmpdir(), `e-baligya-documents-${randomUUID()}`);
@@ -158,20 +159,11 @@ test('customers can place demo orders without a payment provider', async () => {
   const guestSupportMessage = await request('/support/messages', {
     method: 'POST',
     body: {
-      email: 'guest-support@example.test',
+      subject: 'Help finding an order',
       message: 'I need help finding my order.'
     }
   });
-  assert.equal(guestSupportMessage.response.status, 201);
-  assert.equal(guestSupportMessage.body.message.senderName, 'Customer');
-  assert.equal(guestSupportMessage.body.message.senderEmail, 'guest-support@example.test');
-  assert.equal(guestSupportMessage.body.message.orderReference, null);
-
-  const invalidSupportMessage = await request('/support/messages', {
-    method: 'POST',
-    body: { email: 'not-an-email', message: 'Please help.' }
-  });
-  assert.equal(invalidSupportMessage.response.status, 400);
+  assert.equal(guestSupportMessage.response.status, 401);
 
   const tooShortPassword = await request('/auth/register', {
     method: 'POST',
@@ -230,11 +222,18 @@ test('customers can place demo orders without a payment provider', async () => {
   const customerSupportInbox = await request('/admin/support/messages', { cookie: registration.cookie });
   assert.equal(customerSupportInbox.response.status, 403);
 
+  const invalidSupportMessage = await request('/support/messages', {
+    method: 'POST',
+    cookie: registration.cookie,
+    body: { subject: ' ', message: 'Please help.' }
+  });
+  assert.equal(invalidSupportMessage.response.status, 400);
+
   const customerSupportMessage = await request('/support/messages', {
     method: 'POST',
     cookie: registration.cookie,
     body: {
-      email: 'test-customer@example.test',
+      subject: 'Question about my delivery',
       orderReference: 'EB-TEST-ORDER',
       message: 'I have a question about my delivery.'
     }
@@ -242,6 +241,8 @@ test('customers can place demo orders without a payment provider', async () => {
   assert.equal(customerSupportMessage.response.status, 201);
   assert.equal(customerSupportMessage.body.message.senderName, 'Test Customer');
   assert.equal(customerSupportMessage.body.message.senderUserId, registration.body.user.id);
+  assert.equal(customerSupportMessage.body.message.senderEmail, 'test-customer@example.test');
+  assert.equal(customerSupportMessage.body.message.subject, 'Question about my delivery');
   assert.equal(customerSupportMessage.body.message.threadId, customerSupportMessage.body.message.id);
   const customerSupportMessages = await request('/customer/support/messages', { cookie: registration.cookie });
   assert.equal(customerSupportMessages.response.status, 200);
@@ -378,12 +379,13 @@ test('customers can place demo orders without a payment provider', async () => {
   assert.equal(adminLogin.response.status, 200);
   const adminOrdersAfterCheckout = await request('/admin/orders', { cookie: adminLogin.cookie });
   assert.ok(adminOrdersAfterCheckout.body.orders.some((order) => order.id === checkout.body.order.id));
+  assert.equal(adminOrdersAfterCheckout.body.orders.find((order) => order.id === checkout.body.order.id).customerUserId, registration.body.user.id);
   const adminSupportInbox = await request('/admin/support/messages', { cookie: adminLogin.cookie });
   assert.equal(adminSupportInbox.response.status, 200);
-  assert.equal(adminSupportInbox.body.unreadCount, 2);
+  assert.equal(adminSupportInbox.body.unreadCount, 1);
   assert.deepEqual(
     adminSupportInbox.body.messages.map((message) => message.message).sort(),
-    ['I have a question about my delivery.', 'I need help finding my order.'].sort()
+    ['I have a question about my delivery.']
   );
   const markedSupportMessageRead = await request(
     `/admin/support/messages/${customerSupportMessage.body.message.id}/read`,
@@ -392,12 +394,17 @@ test('customers can place demo orders without a payment provider', async () => {
   assert.equal(markedSupportMessageRead.response.status, 200);
   assert.ok(markedSupportMessageRead.body.message.readAt);
   const updatedAdminSupportInbox = await request('/admin/support/messages', { cookie: adminLogin.cookie });
-  assert.equal(updatedAdminSupportInbox.body.unreadCount, 1);
-  const guestSupportReply = await request(
-    `/admin/support/messages/${guestSupportMessage.body.message.threadId}/replies`,
-    { method: 'POST', cookie: adminLogin.cookie, body: { message: 'Please sign in for replies.' } }
+  assert.equal(updatedAdminSupportInbox.body.unreadCount, 0);
+  const forbiddenCustomerResolution = await request(
+    `/admin/support/messages/${customerSupportMessage.body.message.threadId}/status`,
+    { method: 'PATCH', cookie: registration.cookie, body: { resolved: true } }
   );
-  assert.equal(guestSupportReply.response.status, 409);
+  assert.equal(forbiddenCustomerResolution.response.status, 403);
+  const invalidResolution = await request(
+    `/admin/support/messages/${customerSupportMessage.body.message.threadId}/status`,
+    { method: 'PATCH', cookie: adminLogin.cookie, body: { resolved: 'yes' } }
+  );
+  assert.equal(invalidResolution.response.status, 400);
 
   const adminSupportReply = await request(
     `/admin/support/messages/${customerSupportMessage.body.message.threadId}/replies`,
@@ -414,12 +421,31 @@ test('customers can place demo orders without a payment provider', async () => {
   );
   assert.equal(customerSupportRead.response.status, 200);
   assert.ok(customerSupportRead.body.message.readAt);
+  const resolvedSupportTicket = await request(
+    `/admin/support/messages/${customerSupportMessage.body.message.threadId}/status`,
+    { method: 'PATCH', cookie: adminLogin.cookie, body: { resolved: true } }
+  );
+  assert.equal(resolvedSupportTicket.response.status, 200);
+  assert.ok(resolvedSupportTicket.body.resolvedAt);
+  const customerResolvedTickets = await request('/customer/support/messages', { cookie: registration.cookie });
+  assert.ok(customerResolvedTickets.body.messages[0].resolvedAt);
+  const reopenedSupportTicket = await request(
+    `/admin/support/messages/${customerSupportMessage.body.message.threadId}/status`,
+    { method: 'PATCH', cookie: adminLogin.cookie, body: { resolved: false } }
+  );
+  assert.equal(reopenedSupportTicket.response.status, 200);
+  assert.equal(reopenedSupportTicket.body.resolvedAt, null);
+  await request(
+    `/admin/support/messages/${customerSupportMessage.body.message.threadId}/status`,
+    { method: 'PATCH', cookie: adminLogin.cookie, body: { resolved: true } }
+  );
   const customerSupportReply = await request(
     `/customer/support/messages/${customerSupportMessage.body.message.threadId}/replies`,
     { method: 'POST', cookie: registration.cookie, body: { message: 'Thank you for checking.' } }
   );
   assert.equal(customerSupportReply.response.status, 201);
   assert.equal(customerSupportReply.body.message.senderRole, 'customer');
+  assert.equal(customerSupportReply.body.message.resolvedAt, null);
   const adminInboxAfterCustomerReply = await request('/admin/support/messages', { cookie: adminLogin.cookie });
   assert.ok(adminInboxAfterCustomerReply.body.messages.some((message) => message.message === 'Thank you for checking.'));
 
@@ -794,6 +820,7 @@ test('customers can place demo orders without a payment provider', async () => {
   const sellerInbox = await request('/seller/messages', { cookie: sellerRegistration.cookie });
   assert.equal(sellerInbox.response.status, 200);
   assert.equal(sellerInbox.body.unreadCount, 1);
+  assert.equal(sellerInbox.body.messages[0].customerUserId, registration.body.user.id);
   assert.equal(sellerInbox.body.messages[0].message, 'Can you tell me when this product will be available?');
 
   const customerCannotReadSellerInbox = await request('/seller/messages', { cookie: registration.cookie });
@@ -991,6 +1018,60 @@ test('customers can place demo orders without a payment provider', async () => {
   assert.equal(correctedCurrentUser.body.user.sellerCity, 'Tagbilaran City');
   assert.equal(correctedCurrentUser.body.user.sellerBarangay, 'Poblacion II');
 
+  const crossRoleNotificationIds = [registration.body.user.id, sellerRegistration.body.user.id, adminId].map(() => randomUUID());
+  const crossRoleNotifications = [
+    { user_id: registration.body.user.id, recipient_role: 'seller' },
+    { user_id: sellerRegistration.body.user.id, recipient_role: 'admin' },
+    { user_id: adminId, recipient_role: 'customer' }
+  ].map((notification, index) => ({
+    id: crossRoleNotificationIds[index],
+    ...notification,
+    type: 'test.role-isolation',
+    title: 'Cross-role test notification',
+    message: 'This notification belongs to a different role.',
+    target: 'shop',
+    created_at: new Date().toISOString(),
+    read_at: null
+  }));
+  await db('notifications').insert(crossRoleNotifications);
+
+  const anonymousNotificationFeed = await request('/notifications');
+  assert.equal(anonymousNotificationFeed.response.status, 401);
+  const customerNotificationFeed = await request('/notifications', { cookie: registration.cookie });
+  assert.equal(customerNotificationFeed.response.status, 200);
+  assert.ok(customerNotificationFeed.body.notifications.some((item) => item.type === 'order.created'));
+  assert.ok(customerNotificationFeed.body.notifications.some((item) => item.type === 'message.product'));
+  assert.ok(customerNotificationFeed.body.notifications.every((item) => item.type !== 'test.role-isolation'));
+  const customerNotification = customerNotificationFeed.body.notifications.find((item) => !item.isRead);
+  assert.ok(customerNotification);
+  const markedNotification = await request(`/notifications/${customerNotification.id}/read`, {
+    method: 'PATCH',
+    cookie: registration.cookie
+  });
+  assert.equal(markedNotification.response.status, 200);
+
+  const sellerNotificationFeed = await request('/notifications', { cookie: sellerRegistration.cookie });
+  assert.ok(sellerNotificationFeed.body.notifications.some((item) => item.type === 'order.created'));
+  assert.ok(sellerNotificationFeed.body.notifications.every((item) => item.type !== 'test.role-isolation'));
+
+  const adminNotificationFeed = await request('/notifications', { cookie: adminLogin.cookie });
+  assert.ok(adminNotificationFeed.body.notifications.some((item) => item.type === 'message.support'));
+  assert.ok(adminNotificationFeed.body.notifications.every((item) => item.type !== 'test.role-isolation'));
+  const markAllAdminNotificationsRead = await request('/notifications/read-all', {
+    method: 'PATCH',
+    cookie: adminLogin.cookie
+  });
+  assert.equal(markAllAdminNotificationsRead.response.status, 200);
+  const crossRoleAdminNotification = await db('notifications').where({ id: crossRoleNotificationIds[2] }).first();
+  assert.equal(crossRoleAdminNotification.read_at, null);
+  const adminFeedAfterRead = await request('/notifications', { cookie: adminLogin.cookie });
+  assert.equal(adminFeedAfterRead.body.unreadCount, 0);
+  const customerCannotReadAdminNotification = await request(
+    `/notifications/${adminNotificationFeed.body.notifications[0].id}/read`,
+    { method: 'PATCH', cookie: registration.cookie }
+  );
+  assert.equal(customerCannotReadAdminNotification.response.status, 404);
+
   const logout = await request('/auth/logout', {
     method: 'POST',
     cookie: registration.cookie
@@ -998,4 +1079,262 @@ test('customers can place demo orders without a payment provider', async () => {
   assert.equal(logout.response.status, 204);
   const afterLogout = await request('/auth/me', { cookie: registration.cookie });
   assert.equal(afterLogout.body.user, null);
+
+  const unauthenticatedCustomers = await request('/admin/customers');
+  assert.equal(unauthenticatedCustomers.response.status, 401);
+  const sellerCustomers = await request('/admin/customers', { cookie: sellerRegistration.cookie });
+  assert.equal(sellerCustomers.response.status, 403);
+  const adminCustomers = await request('/admin/customers', { cookie: adminLogin.cookie });
+  assert.ok(adminCustomers.body.customers.some((customer) => customer.id === registration.body.user.id));
+
+  const invalidCustomerUpdate = await request(`/admin/customers/${registration.body.user.id}`, {
+    method: 'PATCH',
+    cookie: adminLogin.cookie,
+    body: { name: 'A', email: 'invalid', phone: '123' }
+  });
+  assert.equal(invalidCustomerUpdate.response.status, 400);
+  const duplicateCustomerEmail = await request(`/admin/customers/${registration.body.user.id}`, {
+    method: 'PATCH',
+    cookie: adminLogin.cookie,
+    body: { name: 'Updated Test Customer', email: 'test-admin@example.test', phone: '09171234567' }
+  });
+  assert.equal(duplicateCustomerEmail.response.status, 409);
+
+  const customerUpdate = await request(`/admin/customers/${registration.body.user.id}`, {
+    method: 'PATCH',
+    cookie: adminLogin.cookie,
+    body: { name: 'Updated Test Customer', email: 'updated-test-customer@example.test', phone: '09171234567' }
+  });
+  assert.equal(customerUpdate.response.status, 200);
+  assert.equal(customerUpdate.body.customer.name, 'Updated Test Customer');
+  assert.equal(customerUpdate.body.customer.email, 'updated-test-customer@example.test');
+  assert.equal(customerUpdate.body.customer.phone, '09171234567');
+
+  const invalidCustomerPassword = await request(`/admin/customers/${registration.body.user.id}/password`, {
+    method: 'PATCH',
+    cookie: adminLogin.cookie,
+    body: { password: '12345' }
+  });
+  assert.equal(invalidCustomerPassword.response.status, 400);
+  const customerPasswordReset = await request(`/admin/customers/${registration.body.user.id}/password`, {
+    method: 'PATCH',
+    cookie: adminLogin.cookie,
+    body: { password: 'updated-customer-password' }
+  });
+  assert.equal(customerPasswordReset.response.status, 204);
+  const customerSessionAfterPasswordReset = await request('/auth/me', { cookie: registration.cookie });
+  assert.equal(customerSessionAfterPasswordReset.body.user, null);
+  const previousCustomerPassword = await request('/auth/login', {
+    method: 'POST',
+    body: { email: 'updated-test-customer@example.test', password: '123456' }
+  });
+  assert.equal(previousCustomerPassword.response.status, 401);
+  const updatedCustomerPassword = await request('/auth/login', {
+    method: 'POST',
+    body: { email: 'updated-test-customer@example.test', password: 'updated-customer-password' }
+  });
+  assert.equal(updatedCustomerPassword.response.status, 200);
+  const orderBeforeCustomerDelete = await request('/orders/checkout', {
+    method: 'POST',
+    cookie: updatedCustomerPassword.cookie,
+    body: {
+      items: [{ productId: product.id, quantity: 1 }],
+      deliveryAddress: {
+        name: 'Updated Test Customer',
+        phone: '09171234567',
+        address: '1 Test Street',
+        barangay: 'Lahug',
+        city: 'Cebu City',
+        province: 'Cebu'
+      },
+      paymentMethod: 'cod'
+    }
+  });
+  assert.equal(orderBeforeCustomerDelete.response.status, 201);
+
+  const unauthenticatedCustomerDelete = await request(`/admin/customers/${registration.body.user.id}`, {
+    method: 'DELETE'
+  });
+  assert.equal(unauthenticatedCustomerDelete.response.status, 401);
+  const forbiddenCustomerDelete = await request(`/admin/customers/${registration.body.user.id}`, {
+    method: 'DELETE',
+    cookie: sellerRegistration.cookie
+  });
+  assert.equal(forbiddenCustomerDelete.response.status, 403);
+  const customerDelete = await request(`/admin/customers/${registration.body.user.id}`, {
+    method: 'DELETE',
+    cookie: adminLogin.cookie
+  });
+  assert.equal(customerDelete.response.status, 200);
+
+  const anonymizedCustomer = await db('users').where({ id: registration.body.user.id }).first();
+  assert.equal(anonymizedCustomer.role, 'deleted');
+  assert.equal(anonymizedCustomer.name, 'Deleted Customer');
+  assert.equal(anonymizedCustomer.phone, '');
+  assert.match(anonymizedCustomer.email, /@deleted\.invalid$/);
+  assert.equal((await db('customer_addresses').where({ customer_user_id: registration.body.user.id })).length, 0);
+  assert.equal((await db('notifications').where({ user_id: registration.body.user.id })).length, 0);
+  assert.equal(await db('password_reset_codes').where({ user_id: registration.body.user.id }).first(), undefined);
+  const retainedOrder = await db('orders').where({ customer_user_id: registration.body.user.id }).first();
+  assert.ok(retainedOrder);
+  const anonymizedDeliveryAddress = JSON.parse(retainedOrder.delivery_address);
+  assert.equal(anonymizedDeliveryAddress.name, 'Deleted Customer');
+  assert.equal(anonymizedDeliveryAddress.address, '');
+  assert.equal(anonymizedDeliveryAddress.phone, '');
+  assert.equal(await db('support_messages')
+    .where({ sender_user_id: registration.body.user.id, sender_role: 'customer', sender_name: 'Deleted Customer' })
+    .first() !== undefined, true);
+  assert.equal(await db('seller_messages')
+    .where({ customer_user_id: registration.body.user.id, sender_role: 'customer', sender_name: 'Deleted Customer' })
+    .first() !== undefined, true);
+  const customersAfterDelete = await request('/admin/customers', { cookie: adminLogin.cookie });
+  assert.ok(!customersAfterDelete.body.customers.some((customer) => customer.id === registration.body.user.id));
+  const retainedOrderStatusUpdate = await request(`/admin/orders/${orderBeforeCustomerDelete.body.order.id}/status`, {
+    method: 'PATCH',
+    cookie: adminLogin.cookie,
+    body: { status: 'processing' }
+  });
+  assert.equal(retainedOrderStatusUpdate.response.status, 200);
+  assert.equal((await db('notifications').where({ user_id: registration.body.user.id })).length, 0);
+  const invalidatedCustomerSession = await request('/auth/me', { cookie: updatedCustomerPassword.cookie });
+  assert.equal(invalidatedCustomerSession.body.user, null);
+});
+
+test('customers verify a private, expiring email code before changing their password', async () => {
+  const email = 'password-reset@example.test';
+  const registration = await request('/auth/register', {
+    method: 'POST',
+    body: {
+      name: 'Password Reset',
+      email,
+      phone: '09171234568',
+      password: 'initial-password',
+      role: 'customer'
+    }
+  });
+  assert.equal(registration.response.status, 201);
+
+  const unknownAccountRequest = await request('/auth/password-reset/request', {
+    method: 'POST',
+    body: { email: 'unknown-reset@example.test' }
+  });
+  const knownAccountRequest = await request('/auth/password-reset/request', {
+    method: 'POST',
+    body: { email }
+  });
+  assert.equal(unknownAccountRequest.response.status, 202);
+  assert.equal(knownAccountRequest.response.status, 202);
+  assert.deepEqual(unknownAccountRequest.body, knownAccountRequest.body);
+  assert.equal(typeof knownAccountRequest.body.emailDeliveryAvailable, 'boolean');
+  if (!knownAccountRequest.body.emailDeliveryAvailable) {
+    assert.match(knownAccountRequest.body.message, /SMTP is not configured/i);
+  }
+
+  const user = await db('users').where({ email }).first();
+  const reset = await db('password_reset_codes').where({ user_id: user.id }).first();
+  assert.match(reset.code_hash, /^[a-f0-9]{64}$/);
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const invalidCode = await request('/auth/password-reset/verify', {
+      method: 'POST',
+      body: { email, code: '000000' }
+    });
+    assert.equal(invalidCode.response.status, 400);
+  }
+  const resetAfterInvalidAttempts = await db('password_reset_codes').where({ user_id: user.id }).first();
+  assert.equal(resetAfterInvalidAttempts.attempts, 3);
+  await db('password_reset_codes').where({ user_id: user.id }).update({ attempts: 5 });
+  const blockedCodeAttempt = await request('/auth/password-reset/verify', {
+    method: 'POST',
+    body: { email, code: '000000' }
+  });
+  assert.equal(blockedCodeAttempt.response.status, 400);
+  assert.equal((await db('password_reset_codes').where({ user_id: user.id }).first()).attempts, 5);
+
+  const knownCode = '246810';
+  await db('password_reset_codes').where({ user_id: user.id }).update({
+    code_hash: hashPasswordResetCode(user.id, knownCode, process.env.SESSION_SECRET),
+    created_at: new Date(Date.now() - 61_000).toISOString(),
+    attempts: 0
+  });
+  const verifiedCode = await request('/auth/password-reset/verify', {
+    method: 'POST',
+    body: { email, code: knownCode }
+  });
+  assert.equal(verifiedCode.response.status, 200);
+  assert.match(verifiedCode.body.resetToken, /^[A-Za-z0-9_-]{43}$/);
+  const verifiedReset = await db('password_reset_codes').where({ user_id: user.id }).first();
+  assert.equal(verifiedReset.verified_token_hash, hashPasswordResetToken(user.id, verifiedCode.body.resetToken, process.env.SESSION_SECRET));
+  const reusedCode = await request('/auth/password-reset/verify', {
+    method: 'POST',
+    body: { email, code: knownCode }
+  });
+  assert.equal(reusedCode.response.status, 400);
+
+  const completedReset = await request('/auth/password-reset/confirm', {
+    method: 'POST',
+    body: { email, resetToken: verifiedCode.body.resetToken, password: 'new-password-123' }
+  });
+  assert.equal(completedReset.response.status, 200);
+  assert.equal(await db('password_reset_codes').where({ user_id: user.id }).first(), undefined);
+  assert.equal((await request('/auth/me', { cookie: registration.cookie })).body.user, null);
+
+  const oldPasswordLogin = await request('/auth/login', {
+    method: 'POST',
+    body: { email, password: 'initial-password' }
+  });
+  assert.equal(oldPasswordLogin.response.status, 401);
+  const newPasswordLogin = await request('/auth/login', {
+    method: 'POST',
+    body: { email, password: 'new-password-123' }
+  });
+  assert.equal(newPasswordLogin.response.status, 200);
+
+  const secondCodeRequest = await request('/auth/password-reset/request', {
+    method: 'POST',
+    body: { email }
+  });
+  assert.equal(secondCodeRequest.response.status, 202);
+  await db('password_reset_codes').where({ user_id: user.id }).update({
+    code_hash: hashPasswordResetCode(user.id, knownCode, process.env.SESSION_SECRET),
+    attempts: 0,
+    expires_at: new Date(Date.now() - 1).toISOString(),
+    created_at: new Date(Date.now() - 61_000).toISOString()
+  });
+  const expiredOtp = await request('/auth/password-reset/verify', {
+    method: 'POST',
+    body: { email, code: knownCode }
+  });
+  assert.equal(expiredOtp.response.status, 400);
+
+  const replacementCodeRequest = await request('/auth/password-reset/request', {
+    method: 'POST',
+    body: { email }
+  });
+  assert.equal(replacementCodeRequest.response.status, 202);
+  await db('password_reset_codes').where({ user_id: user.id }).update({
+    code_hash: hashPasswordResetCode(user.id, knownCode, process.env.SESSION_SECRET),
+    attempts: 0,
+    created_at: new Date(Date.now() - 61_000).toISOString()
+  });
+  const replacementVerification = await request('/auth/password-reset/verify', {
+    method: 'POST',
+    body: { email, code: knownCode }
+  });
+  assert.equal(replacementVerification.response.status, 200);
+  await db('password_reset_codes').where({ user_id: user.id }).update({
+    verified_token_expires_at: new Date(Date.now() - 1).toISOString()
+  });
+  const expiredToken = await request('/auth/password-reset/confirm', {
+    method: 'POST',
+    body: { email, resetToken: replacementVerification.body.resetToken, password: 'another-new-password' }
+  });
+  assert.equal(expiredToken.response.status, 400);
+  const restartAfterVerification = await request('/auth/password-reset/request', {
+    method: 'POST',
+    body: { email }
+  });
+  assert.equal(restartAfterVerification.response.status, 202);
+  const restartedReset = await db('password_reset_codes').where({ user_id: user.id }).first();
+  assert.equal(restartedReset.verified_token_hash, null);
 });

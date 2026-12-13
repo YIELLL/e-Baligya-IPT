@@ -235,7 +235,7 @@ export async function initializeDatabase() {
     await db.schema.createTable('seller_messages', (table) => {
       table.string('id', 36).primary();
       table.string('thread_id', 36).notNullable();
-      table.string('seller_user_id', 36).notNullable().references('users.id').onDelete('CASCADE');
+      table.string('seller_user_id', 36).nullable().references('users.id').onDelete('CASCADE');
       table.string('customer_user_id', 36).notNullable().references('users.id').onDelete('CASCADE');
       table.string('product_id', 80).nullable().references('products.id').onDelete('SET NULL');
       table.string('product_name', 180).notNullable();
@@ -262,6 +262,12 @@ export async function initializeDatabase() {
       table.string('sender_role', 20).notNullable().defaultTo('customer');
     });
   }
+  const sellerMessageColumns = await db('seller_messages').columnInfo();
+  if (sellerMessageColumns.seller_user_id?.nullable === false) {
+    await db.schema.alterTable('seller_messages', (table) => {
+      table.string('seller_user_id', 36).nullable().alter();
+    });
+  }
   await db('seller_messages').whereNull('thread_id').update({ thread_id: db.ref('id') });
 
   if (!(await db.schema.hasTable('support_messages'))) {
@@ -272,8 +278,10 @@ export async function initializeDatabase() {
       table.string('sender_role', 20).notNullable();
       table.string('sender_name', 160).notNullable();
       table.string('sender_email', 254).notNullable();
+      table.string('subject', 180).nullable();
       table.string('order_reference', 100).nullable();
       table.text('message').notNullable();
+      table.string('resolved_at', 40).nullable();
       table.string('read_at', 40).nullable();
       table.string('created_at', 40).notNullable();
       table.index(['created_at']);
@@ -293,7 +301,66 @@ export async function initializeDatabase() {
       table.string('sender_role', 20).notNullable().defaultTo('customer');
     });
   }
+  if (!(await db.schema.hasColumn('support_messages', 'subject'))) {
+    await db.schema.alterTable('support_messages', (table) => {
+      table.string('subject', 180).nullable();
+    });
+  }
+  if (!(await db.schema.hasColumn('support_messages', 'resolved_at'))) {
+    await db.schema.alterTable('support_messages', (table) => {
+      table.string('resolved_at', 40).nullable();
+    });
+  }
   await db('support_messages').whereNull('thread_id').update({ thread_id: db.ref('id') });
+
+  if (!(await db.schema.hasTable('notifications'))) {
+    await db.schema.createTable('notifications', (table) => {
+      table.string('id', 36).primary();
+      table.string('user_id', 36).notNullable().references('users.id').onDelete('CASCADE');
+      table.string('recipient_role', 20).nullable();
+      table.string('type', 60).notNullable();
+      table.string('title', 120).notNullable();
+      table.string('message', 500).notNullable();
+      table.string('target', 30).notNullable().defaultTo('shop');
+      table.string('created_at', 40).notNullable();
+      table.string('read_at', 40).nullable();
+      table.index(['user_id', 'created_at']);
+      table.index(['user_id', 'read_at']);
+    });
+  }
+  if (!(await db.schema.hasColumn('notifications', 'recipient_role'))) {
+    await db.schema.alterTable('notifications', (table) => {
+      table.string('recipient_role', 20).nullable();
+    });
+  }
+  for (const role of ['customer', 'seller', 'admin']) {
+    await db('notifications')
+      .whereNull('recipient_role')
+      .whereIn('user_id', db('users').select('id').where({ role }))
+      .update({ recipient_role: role });
+  }
+
+  if (!(await db.schema.hasTable('password_reset_codes'))) {
+    await db.schema.createTable('password_reset_codes', (table) => {
+      table.string('user_id', 36).primary().references('users.id').onDelete('CASCADE');
+      table.string('code_hash', 64).notNullable();
+      table.string('created_at', 40).notNullable();
+      table.string('expires_at', 40).notNullable();
+      table.integer('attempts').notNullable().defaultTo(0);
+      table.string('verified_token_hash', 64).nullable();
+      table.string('verified_token_expires_at', 40).nullable();
+    });
+  }
+  if (!(await db.schema.hasColumn('password_reset_codes', 'verified_token_hash'))) {
+    await db.schema.alterTable('password_reset_codes', (table) => {
+      table.string('verified_token_hash', 64).nullable();
+    });
+  }
+  if (!(await db.schema.hasColumn('password_reset_codes', 'verified_token_expires_at'))) {
+    await db.schema.alterTable('password_reset_codes', (table) => {
+      table.string('verified_token_expires_at', 40).nullable();
+    });
+  }
 
   if (!(await db.schema.hasTable('sessions'))) {
     await db.schema.createTable('sessions', (table) => {

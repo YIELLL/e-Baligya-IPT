@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { db, initializeDatabase } from './database.js';
 import app from './app.js';
+import { emailNotificationsEnabled } from './email-notifications.js';
 
 const port = Number(process.env.PORT || 3001);
 const isProduction = process.env.NODE_ENV === 'production';
@@ -47,6 +48,9 @@ async function seedInitialAdmin() {
 try {
   await initializeDatabase();
   await seedInitialAdmin();
+  if (!emailNotificationsEnabled) {
+    console.warn('Email notifications are disabled. Configure SMTP_HOST, SMTP_FROM, and SMTP credentials to enable them.');
+  }
   // Express hands listen failures such as a busy port to this callback.
   const server = await new Promise((resolve, reject) => {
     const listener = app.listen(port, (error) => (error ? reject(error) : resolve(listener)));

@@ -2,12 +2,14 @@ import React, { lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from './api.js';
 import LocationFields from './LocationFields.jsx';
 import Modal from './Modal.jsx';
+import NotificationBell from './NotificationBell.jsx';
 import { ProductReviews, RatingSummary, ReviewForm } from './Reviews.jsx';
 import LazyView from './LazyView.jsx';
 import PhilippineSun from './PhilippineSun';
 import { groupMessageThreads } from './messageThreads.js';
 import { estimatedArrival, isSamePlaceName, placeSearchNames } from './orderUtils.js';
-import { isValidEmail, isValidPhilippinePhone, validateDeliveryAddress } from './addressUtils.js';
+import { normalizeRegionSearchText } from './searchUtils.js';
+import { completeGmailAddress, getGmailSuffixSuggestion, isValidEmail, isValidPhilippinePhone, validateDeliveryAddress } from './addressUtils.js';
 
 const FALLBACK_IMAGE = 'https://placehold.co/600x400/0b132b/fbbf24?text=E-Baligya+Pasalubong';
 const geocodeCache = new Map();
@@ -61,6 +63,7 @@ const mapApiOrder = (order, customerEmail = '', customerName = '') => {
   return {
     apiId: order.id,
     id: order.orderNumber || order.id,
+    customerUserId: order.customerUserId || '',
     customer: customerName || address.name || 'Customer',
     customerEmail,
     region: [address.province, address.city, address.barangay ? `Brgy. ${address.barangay}` : ''].filter(Boolean).join(', '),
@@ -153,6 +156,7 @@ function App() {
   const [customerMessagesLoading, setCustomerMessagesLoading] = useState(false);
   const [customerMessageError, setCustomerMessageError] = useState('');
   const [sendingCustomerReply, setSendingCustomerReply] = useState('');
+  const [supportSubject, setSupportSubject] = useState('');
   const [query, setQuery] = useState('');
   const [region, setRegion] = useState('ALL');
   const [island, setIsland] = useState('ALL');
@@ -169,6 +173,8 @@ function App() {
   });
   const [selectedCartIds, setSelectedCartIds] = useState([]);
   const [modal, setModal] = useState('');
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [logoutLoading, setLogoutLoading] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [sellerContactProduct, setSellerContactProduct] = useState(null);
   const [sellerInquiryMessage, setSellerInquiryMessage] = useState('');
@@ -192,6 +198,7 @@ function App() {
   const [currentUser, setCurrentUser] = useState(guestUser);
   const [profileDraft, setProfileDraft] = useState(guestUser);
   const [profileEdit, setProfileEdit] = useState(false);
+  const [customerProfileTab, setCustomerProfileTab] = useState('profile');
   const [profilePhotoFile, setProfilePhotoFile] = useState(null);
   const [profilePhotoPreview, setProfilePhotoPreview] = useState('');
   const [addressFormOpen, setAddressFormOpen] = useState(false);
@@ -203,8 +210,16 @@ function App() {
   const [authLoginRole, setAuthLoginRole] = useState('customer');
   const [sellerRegistrationLocation, setSellerRegistrationLocation] = useState(NO_SELLER_LOCATION);
   const [authError, setAuthError] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
   const [resetEmail, setResetEmail] = useState('');
   const [resetMessage, setResetMessage] = useState('');
+  const [resetStep, setResetStep] = useState('request');
+  const [resetCode, setResetCode] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetPasswordConfirmation, setResetPasswordConfirmation] = useState('');
+  const [resetError, setResetError] = useState('');
+  const [resetLoading, setResetLoading] = useState(false);
   const [activeOrder, setActiveOrder] = useState(NO_ACTIVE_ORDER);
   const [marketplaceOrders, setMarketplaceOrders] = useState([]);
   const [productStock, setProductStock] = useState({});
@@ -250,14 +265,14 @@ function App() {
   })), [catalogProducts, productStock]);
 
   const filteredProducts = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase();
+    const normalizedQuery = normalizeRegionSearchText(query.trim());
     const filtered = inventoryProducts.filter((product) => {
       const matchesRegion = region === 'ALL' || product.region === region;
       const matchesIsland = island === 'ALL' || product.island === island;
       const regionName = regionData.regions.find(({ code }) => code === product.region)?.name;
-      const searchableText = [product.name, product.maker, product.province, product.city, product.barangay, product.region, regionName, product.badge]
+      const searchableText = normalizeRegionSearchText([product.name, product.maker, product.province, product.city, product.barangay, product.region, regionName, product.badge]
         .join(' ')
-        .toLowerCase();
+      );
       return matchesRegion && matchesIsland && (!normalizedQuery || searchableText.includes(normalizedQuery));
     });
 
@@ -776,7 +791,9 @@ function App() {
       openAdminConsole();
       return;
     }
+    setCustomerProfileTab('profile');
     setAuthError('');
+    setLoginEmail(currentUser.email || '');
     setAuthRole('customer');
     setAuthLoginRole('customer');
     setAuthTab(currentUser.isLoggedIn ? 'profile' : 'login');
@@ -1239,7 +1256,8 @@ function App() {
     setAuthError('');
     const formData = new FormData(event.currentTarget);
     const password = String(formData.get('password') || '');
-    const email = String(formData.get('email') || '').trim().toLowerCase();
+    const enteredEmail = String(formData.get('email') || '').trim().toLowerCase();
+    const email = authTab === 'login' ? completeGmailAddress(enteredEmail) : enteredEmail;
 
     try {
       let payload;
@@ -1365,7 +1383,7 @@ function App() {
       setSelectedCartIds([]);
     } catch (error) {
       notify(error.message, 'error');
-      return;
+      return false;
     }
     const signedOutUser = { ...guestUser, name: 'Account' };
     clearOrderSession();
@@ -1378,11 +1396,114 @@ function App() {
     setAuthLoginRole('customer');
     setModal('auth');
     notify('You have been logged out. Please sign in to continue.', 'info');
+    return true;
   };
 
-  const submitPasswordReset = (event) => {
+  const confirmCustomerLogout = async () => {
+    if (logoutLoading) return;
+    setLogoutLoading(true);
+    try {
+      if (await logoutUser()) setLogoutConfirmOpen(false);
+    } finally {
+      setLogoutLoading(false);
+    }
+  };
+
+  const sendPasswordResetCode = async (email) => {
+    const { message, emailDeliveryAvailable } = await apiRequest('/auth/password-reset/request', {
+      method: 'POST',
+      body: { email }
+    });
+    if (!emailDeliveryAvailable) {
+      setResetMessage('');
+      setResetError(message);
+      notify(message, 'error');
+      return;
+    }
+    setResetStep('verify');
+    setResetMessage(message);
+    setResetError('');
+    notify(message, 'info');
+  };
+
+  const startPasswordReset = async () => {
+    const email = completeGmailAddress(loginEmail);
+    setResetEmail(email);
+    setResetStep('request');
+    setResetCode('');
+    setResetToken('');
+    setResetPassword('');
+    setResetPasswordConfirmation('');
+    setResetMessage('');
+    setResetError('');
+    setAuthTab('forgot');
+    if (!isValidEmail(email)) {
+      setResetError('Enter your email address in the sign-in form first, or enter it here to receive a reset code.');
+      return;
+    }
+    setResetLoading(true);
+    try {
+      await sendPasswordResetCode(email);
+    } catch (error) {
+      setResetError(error.message);
+    } finally {
+      setResetLoading(false);
+    }
+  };
+
+  const clearPasswordReset = () => {
+    setResetEmail('');
+    setResetMessage('');
+    setResetStep('request');
+    setResetCode('');
+    setResetToken('');
+    setResetPassword('');
+    setResetPasswordConfirmation('');
+    setResetError('');
+  };
+
+  const submitPasswordReset = async (event) => {
     event.preventDefault();
-    setResetMessage('Password reset is not configured yet. Contact the store administrator for help.');
+    if (resetLoading) return;
+    setResetLoading(true);
+    setResetError('');
+    try {
+      if (resetStep === 'request') {
+        if (!isValidEmail(resetEmail)) {
+          setResetError('Enter a valid email address.');
+          return;
+        }
+        await sendPasswordResetCode(resetEmail.trim().toLowerCase());
+        return;
+      }
+      if (resetStep === 'verify') {
+        const { resetToken, message } = await apiRequest('/auth/password-reset/verify', {
+          method: 'POST',
+          body: { email: resetEmail, code: resetCode }
+        });
+        setResetToken(resetToken);
+        setResetStep('password');
+        setResetMessage(message);
+        setResetCode('');
+        return;
+      }
+      if (resetPassword !== resetPasswordConfirmation) {
+        setResetError('The passwords do not match.');
+        return;
+      }
+      const { message } = await apiRequest('/auth/password-reset/confirm', {
+        method: 'POST',
+        body: { email: resetEmail, resetToken, password: resetPassword }
+      });
+      setAuthTab('login');
+      setAuthError('');
+      notify(message, 'success');
+      clearPasswordReset();
+    } catch (error) {
+      setResetError(error.message);
+    } finally {
+      setResetLoading(false);
+    }
   };
 
   const openReviewForm = (item) => {
@@ -1432,7 +1553,9 @@ function App() {
   };
 
   const openCustomerSupport = (returnModal = '') => {
+    if (!requireCustomerAccount('contact support', 'login')) return;
     setSupportReturnModal(returnModal);
+    setSupportSubject('');
     setSupportMessage('');
     setSupportError('');
     setModal('customer-support');
@@ -1442,7 +1565,7 @@ function App() {
     event.preventDefault();
     if (supportSending) return;
     const formData = new FormData(event.currentTarget);
-    const email = String(formData.get('email') || '').trim();
+    const subject = String(formData.get('subject') || '').trim();
     const message = String(formData.get('message') || '').trim();
     setSupportError('');
     setSupportSending(true);
@@ -1450,7 +1573,7 @@ function App() {
       const { message: sentMessage } = await apiRequest('/support/messages', {
         method: 'POST',
         body: {
-          email,
+          subject,
           message,
           orderReference: supportReturnModal === 'tracking' ? activeOrder.orderId : ''
         }
@@ -1458,14 +1581,10 @@ function App() {
       if (currentUser.isLoggedIn && currentUser.role === 'customer') {
         setCustomerSupportMessages((messages) => [...messages, sentMessage]);
       }
+      setSupportSubject('');
       setSupportMessage('');
       setModal(supportReturnModal);
-      notify(
-        currentUser.isLoggedIn && currentUser.role === 'customer'
-          ? 'Your message was sent. You can continue the conversation from Messages.'
-          : 'Your message was sent. Sign in to receive in-app replies; email replies are not configured.',
-        'success'
-      );
+      notify('Support ticket submitted. Track its status and replies in Messages.', 'success');
     } catch (error) {
       setSupportError(error.message);
     } finally {
@@ -1652,6 +1771,15 @@ function App() {
               });
               setAdminSupportMessages((messages) => [...messages, message]);
             }}
+            onSupportTicketStatusChange={async (threadId, resolved) => {
+              const { resolvedAt } = await apiRequest(`/admin/support/messages/${encodeURIComponent(threadId)}/status`, {
+                method: 'PATCH',
+                body: { resolved }
+              });
+              setAdminSupportMessages((messages) => messages.map((message) =>
+                message.threadId === threadId ? { ...message, resolvedAt } : message
+              ));
+            }}
             onProductStockChange={async (productId, stock) => {
               await apiRequest(`/admin/products/${encodeURIComponent(productId)}`, {
                 method: 'PATCH',
@@ -1692,11 +1820,49 @@ function App() {
                 .catch((error) => setApiError(error.message));
               return updatedSeller;
             }}
+            onSellerDelete={async (sellerId) => {
+              const { warning } = await apiRequest(`/admin/sellers/${encodeURIComponent(sellerId)}`, {
+                method: 'DELETE'
+              });
+              setAdminSellers((items) => items.filter((seller) => seller.id !== sellerId));
+              try {
+                await Promise.all([refreshAdminData(), refreshCatalog()]);
+              } catch (error) {
+                setApiError(error.message);
+              }
+              return warning || '';
+            }}
             onSellerPasswordReset={async (sellerId, password) => {
               await apiRequest(`/admin/sellers/${encodeURIComponent(sellerId)}/password`, {
                 method: 'PATCH',
                 body: { password }
               });
+            }}
+            onCustomerUpdate={async (customerId, changes) => {
+              const { customer } = await apiRequest(`/admin/customers/${encodeURIComponent(customerId)}`, {
+                method: 'PATCH',
+                body: changes
+              });
+              setRegisteredCustomers((items) => items.map((item) => item.id === customerId ? customer : item));
+              return customer;
+            }}
+            onCustomerPasswordReset={async (customerId, password) => {
+              await apiRequest(`/admin/customers/${encodeURIComponent(customerId)}/password`, {
+                method: 'PATCH',
+                body: { password }
+              });
+            }}
+            onCustomerDelete={async (customerId) => {
+              const { warning } = await apiRequest(`/admin/customers/${encodeURIComponent(customerId)}`, {
+                method: 'DELETE'
+              });
+              setRegisteredCustomers((items) => items.filter((item) => item.id !== customerId));
+              try {
+                await refreshAdminData();
+              } catch (error) {
+                setApiError(error.message);
+              }
+              return warning || '';
             }}
             onOrderStatusChange={async (orderId, status) => {
               const order = marketplaceOrders.find((item) => item.id === orderId);
@@ -1767,6 +1933,7 @@ function App() {
   const accountLabel = adminAuthenticated
     ? 'Admin console'
     : currentUser.isLoggedIn ? currentUser.name.split(' ')[0] : 'Account';
+  const loginEmailSuggestion = getGmailSuffixSuggestion(loginEmail);
 
   return (
     <div className="flex min-h-screen flex-col bg-gray-50 font-sans text-gray-900 antialiased">
@@ -1837,14 +2004,23 @@ function App() {
                 </div>
               )}
             </div>
-            <button type="button" onClick={openOrders} aria-label="Orders" className={`flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition ${view === 'orders' ? 'border-blue-500 bg-blue-950 text-blue-200' : 'border-gray-700 text-gray-200 hover:border-gray-600 hover:bg-gray-900'}`}>
-              <i className="fa-solid fa-bag-shopping text-gray-400" aria-hidden="true"></i><span className="hidden xl:inline">Orders</span>
+            <button type="button" onClick={openOrders} aria-label="Orders" title="Orders" className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-md border text-sm font-medium transition ${view === 'orders' ? 'border-blue-500 bg-blue-950 text-blue-200' : 'border-gray-700 text-gray-200 hover:border-gray-600 hover:bg-gray-900'}`}>
+              <i className="fa-solid fa-bag-shopping text-gray-300" aria-hidden="true"></i>
             </button>
             {currentUser.isLoggedIn && currentUser.role === 'customer' && (
-              <button type="button" onClick={openCustomerMessages} aria-label={`Messages${customerUnreadCount ? `, ${customerUnreadCount} unread` : ''}`} className={`relative flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md border px-2.5 py-2 text-sm font-medium transition ${view === 'messages' ? 'border-blue-500 bg-blue-950 text-blue-200' : 'border-gray-700 text-gray-200 hover:border-gray-600 hover:bg-gray-900'}`}>
-                <i className="fa-solid fa-message text-gray-400" aria-hidden="true"></i><span className="hidden xl:inline">Messages</span>
-                {customerUnreadCount > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-bold text-white xl:static">{customerUnreadCount}</span>}
+              <button type="button" onClick={openCustomerMessages} aria-label={`Messages${customerUnreadCount ? `, ${customerUnreadCount} unread` : ''}`} title="Messages" className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-md border text-sm font-medium transition ${view === 'messages' ? 'border-blue-500 bg-blue-950 text-blue-200' : 'border-gray-700 text-gray-200 hover:border-gray-600 hover:bg-gray-900'}`}>
+                <i className="fa-solid fa-message text-gray-300" aria-hidden="true"></i>
+                {customerUnreadCount > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-bold text-white">{customerUnreadCount}</span>}
               </button>
+            )}
+            {currentUser.isLoggedIn && currentUser.role === 'customer' && (
+              <NotificationBell
+                darkHeader
+                onNavigate={(target) => {
+                  if (target === 'orders') openOrders();
+                  if (target === 'messages') openCustomerMessages();
+                }}
+              />
             )}
             <button type="button" onClick={openAccountModal} aria-label={accountLabel} className="hidden min-h-11 min-w-11 justify-center items-center gap-1.5 rounded-md border border-gray-700 px-3 py-2 text-sm font-medium text-gray-200 transition hover:border-gray-600 hover:bg-gray-900 sm:flex">
               <i className={`fa-solid ${accountIcon} text-gray-400`} aria-hidden="true"></i><span className="hidden xl:inline">{accountLabel}</span>
@@ -2057,21 +2233,30 @@ function App() {
           ) : (
             customerSupportThreads.length ? (
               <div className="space-y-4">
-                {customerSupportThreads.map((thread) => (
+                {customerSupportThreads.map((thread) => {
+                  const ticketRequester = thread.messages.find((message) => message.senderRole === 'customer');
+                  const ticketSubject = ticketRequester?.subject || 'Customer support request';
+                  const ticketResolved = Boolean(thread.lastMessage.resolvedAt);
+                  return (
                   <article key={thread.threadId} className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:p-5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
-                        <h2 className="text-sm font-semibold text-gray-900">Marketplace support</h2>
+                        <h2 className="text-sm font-semibold text-gray-900">{ticketSubject}</h2>
                         <p className="mt-1 text-xs text-gray-500">
-                          {thread.messages[0].orderReference ? `Order ${thread.messages[0].orderReference} · ` : ''}
+                          {ticketRequester?.orderReference ? `Order ${ticketRequester.orderReference} · ` : ''}
                           Last message {new Date(thread.lastMessage.createdAt).toLocaleString()}
                         </p>
                       </div>
-                      {thread.unreadCount > 0 && (
-                        <button type="button" onClick={() => markCustomerMessageThreadRead('support', thread.threadId)} className="rounded-md border border-gray-200 px-3 py-1.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-50">
-                          Mark {thread.unreadCount} as read
-                        </button>
-                      )}
+                      <div className="flex items-center gap-2">
+                        <span className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold ${ticketResolved ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+                          {ticketResolved ? 'Resolved' : 'Open'}
+                        </span>
+                        {thread.unreadCount > 0 && (
+                          <button type="button" onClick={() => markCustomerMessageThreadRead('support', thread.threadId)} className="rounded-md border border-gray-200 px-3 py-1.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-50">
+                            Mark {thread.unreadCount} as read
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="mt-4 max-h-80 space-y-3 overflow-y-auto rounded-lg bg-gray-50 p-3">
                       {thread.messages.map((message) => (
@@ -2091,9 +2276,10 @@ function App() {
                         {sendingCustomerReply === `support:${thread.threadId}` ? 'Sending...' : 'Reply'}
                       </button>
                     </form>
-                    <p className="mt-2 text-[10px] text-gray-400">Email notifications are not configured. Check Messages for replies.</p>
+                    <p className="mt-2 text-[10px] text-gray-400">New replies appear here and in your notification inbox. Important updates may also be emailed.</p>
                   </article>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="rounded-xl border border-gray-200 bg-white px-6 py-16 text-center">
@@ -2212,7 +2398,11 @@ function App() {
             <button type="button" onClick={() => { setView('about'); window.scrollTo({ top: 0, behavior: 'smooth' }); }} className={`hover:text-gray-700 transition ${view === 'about' ? 'font-semibold text-gray-900' : ''}`}>About</button>
             <button type="button" onClick={() => openCustomerSupport()} className="hover:text-gray-700">Contact support</button>
             <button type="button" onClick={openAccountModal} className="hover:text-gray-700">Account</button>
-            <a href="#admin" className="hover:text-gray-700">Admin sign in</a>
+            {currentUser.isLoggedIn && currentUser.role === 'customer' ? (
+              <button type="button" onClick={() => setLogoutConfirmOpen(true)} className="hover:text-gray-700">Log out</button>
+            ) : (
+              <a href="#admin" className="hover:text-gray-700">Admin sign in</a>
+            )}
           </div>
         </div>
       </footer>
@@ -2335,7 +2525,7 @@ function App() {
                   className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100"
                 />
               </label>
-              <p className="text-xs text-gray-400">The message appears in the seller portal. Email notifications are not configured.</p>
+              <p className="text-xs text-gray-400">The seller will see your message in their inbox and notification panel.</p>
               {sellerInquiryError && <p role="alert" className="text-xs font-medium text-red-600">{sellerInquiryError}</p>}
               <button type="submit" disabled={sellerInquirySending} className="w-full rounded-md bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
                 <i className={`fa-solid ${sellerInquirySending ? 'fa-spinner fa-spin' : 'fa-paper-plane'} mr-1.5`} aria-hidden="true"></i>
@@ -2349,25 +2539,26 @@ function App() {
       {modal === 'customer-support' && (
         <Modal title="Customer support" icon="fa-headset" onClose={() => setModal(supportReturnModal)} size="max-w-md">
           <form onSubmit={submitCustomerSupportRequest} className="space-y-3">
+            <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Submitting as</p>
+              <p className="mt-1 text-sm font-semibold text-gray-900">{currentUser.name}</p>
+              <p className="mt-1 text-[11px] text-gray-500">Your account details are attached automatically. You can follow this ticket in Messages.</p>
+            </div>
             {supportReturnModal === 'tracking' && (
               <p className="rounded-md border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600">
                 Order <strong className="text-gray-800">{activeOrder.orderId}</strong>
               </p>
             )}
-            <label className="block text-xs font-medium text-gray-700">Your email
-              <input required name="email" type="email" autoComplete="email" value={currentUser.isLoggedIn ? currentUser.email : undefined} defaultValue={currentUser.isLoggedIn ? undefined : ''} readOnly={currentUser.isLoggedIn} placeholder="you@example.com" className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100 read-only:bg-gray-50" />
+            <label className="block text-xs font-medium text-gray-700">Ticket title
+              <input required name="subject" type="text" maxLength={180} value={supportSubject} onChange={(event) => setSupportSubject(event.target.value)} placeholder="Briefly summarize the issue" className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100" />
             </label>
-            <label className="block text-xs font-medium text-gray-700">How can we help?
+            <label className="block text-xs font-medium text-gray-700">Describe your issue
               <textarea required name="message" rows="4" maxLength={2000} value={supportMessage} onChange={(event) => setSupportMessage(event.target.value)} placeholder="Describe your question or concern..." className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100"></textarea>
             </label>
-            <p className="text-xs text-gray-400">
-              {currentUser.isLoggedIn && currentUser.role === 'customer'
-                ? 'Your message will be sent to the marketplace administrator. Replies appear in Messages; email replies are not configured.'
-                : 'Your message will be sent to the marketplace administrator. Sign in to receive in-app replies; email replies are not configured.'}
-            </p>
+            <p className="text-xs text-gray-400">Replies and resolution updates appear in your Messages inbox. Important updates may also be emailed.</p>
             {supportError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">{supportError}</p>}
-            <button type="submit" disabled={supportSending} className="w-full rounded-md bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60">
-              <i className={`fa-solid ${supportSending ? 'fa-spinner fa-spin' : 'fa-paper-plane'} mr-1.5`} aria-hidden="true"></i>{supportSending ? 'Sending...' : 'Send support request'}
+            <button type="submit" disabled={supportSending} className="w-full rounded-md bg-gray-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-60">
+              <i className={`fa-solid ${supportSending ? 'fa-spinner fa-spin' : 'fa-paper-plane'} mr-1.5`} aria-hidden="true"></i>{supportSending ? 'Submitting...' : 'Submit support ticket'}
             </button>
           </form>
         </Modal>
@@ -2713,7 +2904,13 @@ function App() {
       )}
 
       {modal === 'auth' && (
-        <Modal title={authTab === 'forgot' ? 'Reset your password' : currentUser.isLoggedIn ? 'Customer profile' : 'Your account'} icon="fa-user" onClose={() => setModal('')} size="max-w-md" hideHeader={!currentUser.isLoggedIn && authTab !== 'forgot'}>
+        <Modal
+          title={authTab === 'forgot' ? 'Reset your password' : currentUser.isLoggedIn ? 'Customer profile' : 'Your account'}
+          icon="fa-user"
+          onClose={() => setModal('')}
+          size="max-w-md"
+          hideHeader={authTab === 'forgot' || !currentUser.isLoggedIn || currentUser.role === 'customer'}
+        >
           {currentUser.isLoggedIn && currentUser.role === 'seller' && authTab !== 'forgot' ? (
             <div className="space-y-4">
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
@@ -2725,184 +2922,234 @@ function App() {
               <button type="button" onClick={logoutSeller} className="w-full rounded-md border border-gray-200 px-4 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">Sign out</button>
             </div>
           ) : currentUser.isLoggedIn && authTab !== 'forgot' ? (
-            <div className="space-y-4">
-              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
-                <div className="flex items-center gap-3 rounded-md bg-white border border-gray-200 p-3">
-                  {currentUser.profileImage ? (
-                    <img src={currentUser.profileImage} alt="" className="h-11 w-11 rounded-full object-cover" />
-                  ) : (
-                    <span className="flex h-11 w-11 items-center justify-center rounded-full bg-gray-900 text-xs font-semibold text-white">
-                      {currentUser.name.split(' ').slice(0, 2).map((part) => part[0]).join('').slice(0, 2).toUpperCase()}
-                    </span>
-                  )}
+            <div className="space-y-5">
+              <header className="space-y-4 pr-8">
+                <div className="flex items-center gap-3">
+                  <PhilippineSun className="h-10 w-10 shrink-0" />
                   <div>
-                    <p className="text-sm font-semibold text-gray-900">{currentUser.name}</p>
-                    <p className="text-[11px] text-gray-500">{currentUser.email}</p>
+                    <p className="font-serif text-xl font-bold tracking-tight text-gray-900">E-Baligya</p>
+                    <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-amber-600">Customer Profile</p>
                   </div>
                 </div>
+                <div>
+                  <h3 className="text-xl font-bold tracking-tight text-[#0F172A]">Your Account</h3>
+                  <p className="mt-1 text-xs leading-relaxed text-gray-500">Manage your personal details and delivery addresses.</p>
+                </div>
+              </header>
+
+              <div role="group" aria-label="Customer profile sections" className="flex rounded-xl bg-gray-100 p-1">
+                <button
+                  type="button"
+                  aria-pressed={customerProfileTab === 'profile'}
+                  onClick={() => setCustomerProfileTab('profile')}
+                  className={`flex-1 rounded-lg px-3 py-2.5 text-xs font-semibold transition ${customerProfileTab === 'profile' ? 'bg-white text-[#0F172A] shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+                >
+                  Profile Details
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={customerProfileTab === 'addresses'}
+                  onClick={() => setCustomerProfileTab('addresses')}
+                  className={`flex-1 rounded-lg px-3 py-2.5 text-xs font-semibold transition ${customerProfileTab === 'addresses' ? 'bg-white text-[#0F172A] shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+                >
+                  Delivery Addresses
+                </button>
               </div>
 
-              {!profileEdit ? (
+              {customerProfileTab === 'profile' ? (
                 <div className="space-y-4">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="rounded-md border border-gray-200 bg-gray-50 p-3">
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">First name</p>
-                      <p className="mt-1 text-sm font-semibold text-gray-800">{currentUser.firstName || currentUser.name.split(' ')[0] || ''}</p>
-                    </div>
-                    <div className="rounded-md border border-gray-200 bg-gray-50 p-3">
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Last name</p>
-                      <p className="mt-1 text-sm font-semibold text-gray-800">{currentUser.lastName || currentUser.name.split(' ').slice(1).join(' ') || ''}</p>
-                    </div>
-                    <div className="rounded-md border border-gray-200 bg-gray-50 p-3">
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Phone</p>
-                      <p className="mt-1 text-sm font-semibold text-gray-800">{currentUser.phone}</p>
-                    </div>
-                    <div className="rounded-md border border-gray-200 bg-gray-50 p-3">
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Email</p>
-                      <p className="mt-1 text-sm font-semibold text-gray-800">{currentUser.email}</p>
-                    </div>
-                    <section className="space-y-3 rounded-md border border-gray-200 bg-gray-50 p-3 sm:col-span-2">
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <h3 className="text-xs font-semibold text-gray-800">Delivery addresses</h3>
-                          <p className="mt-0.5 text-[10px] text-gray-500">Manage saved destinations and choose a default for checkout.</p>
-                        </div>
-                        <button type="button" onClick={() => {
-                          setAddressDraft({ label: '', name: currentUser.name, phone: currentUser.phone, email: currentUser.email, address: '', barangay: '', city: '', province: '', isDefault: savedAddresses.length === 0 });
-                          setEditingAddressId(null);
-                          setAddressBookError('');
-                          setAddressFormOpen(true);
-                        }} className="shrink-0 rounded-md bg-blue-700 px-3 py-2 text-[10px] font-semibold text-white hover:bg-blue-800">
-                          <i className="fa-solid fa-plus mr-1" aria-hidden="true"></i>Add address
-                        </button>
-                      </div>
-                      {savedAddresses.length ? savedAddresses.map((address) => (
-                        <article key={address.id} className="rounded-md border border-gray-200 bg-white p-3">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <p className="text-xs font-semibold text-gray-800">{address.label || 'Address'} · {address.name}</p>
-                                {address.isDefault && <span className="rounded border border-gray-200 px-2 py-0.5 text-[9px] font-semibold uppercase text-gray-500">Default</span>}
-                              </div>
-                              <p className="mt-1 text-[11px] text-gray-600">{address.phone}</p>
-                              <p className="mt-1 text-[11px] text-gray-600">{address.email || currentUser.email}</p>
-                              <p className="mt-1 text-[11px] text-gray-600">{formatDeliveryAddress(address)}</p>
-                            </div>
-                            <div className="flex flex-wrap gap-2">
-                              {!address.isDefault && <button type="button" onClick={() => setDefaultDeliveryAddress(address.id)} className="text-[10px] font-semibold text-blue-700 hover:text-blue-800">Set default</button>}
-                              <button type="button" onClick={() => startAddressEdit(address)} className="text-[10px] font-semibold text-gray-600 hover:text-gray-900">Edit</button>
-                              <button type="button" onClick={() => removeDeliveryAddress(address.id)} className="text-[10px] font-semibold text-rose-600 hover:text-rose-800">Remove</button>
-                            </div>
-                          </div>
-                        </article>
-                      )) : <p className="rounded-md bg-white border border-gray-200 p-3 text-xs text-gray-500">No saved addresses yet. Add one to speed up checkout.</p>}
-
-                      {addressFormOpen && (
-                        <form onSubmit={saveAddressToBook} className="space-y-3 rounded-md border border-gray-200 bg-white p-3">
-                          <h4 className="text-xs font-semibold text-gray-800">{editingAddressId ? 'Edit address' : 'Add a new address'}</h4>
-                          <div className="grid gap-3 sm:grid-cols-2">
-                            <label className="text-[10px] font-semibold text-gray-600">Address label
-                              <input required value={addressDraft.label} onChange={(event) => setAddressDraft((draft) => ({ ...draft, label: event.target.value }))} placeholder="Home, Work, Vacation..." className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal" />
-                            </label>
-                            <label className="text-[10px] font-semibold text-gray-600">Recipient name
-                              <input required value={addressDraft.name} onChange={(event) => setAddressDraft((draft) => ({ ...draft, name: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal" />
-                            </label>
-                            <label className="text-[10px] font-semibold text-gray-600">Phone number
-                              <input required type="tel" value={addressDraft.phone} onChange={(event) => setAddressDraft((draft) => ({ ...draft, phone: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal" />
-                            </label>
-                            <label className="text-[10px] font-semibold text-gray-600 sm:col-span-2">Email address
-                              <input required type="email" autoComplete="email" aria-invalid={Boolean(addressBookError && !isValidEmail(addressDraft.email))} value={addressDraft.email} onChange={(event) => {
-                                const email = event.target.value;
-                                setAddressBookError(email && !isValidEmail(email) ? 'Enter a valid email address for this delivery contact.' : '');
-                                setAddressDraft((draft) => ({ ...draft, email }));
-                              }} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal" />
-                            </label>
-                            <label className="text-[10px] font-semibold text-gray-600 sm:col-span-2">Street / Landmark
-                              <input required aria-invalid={Boolean(addressBookError)} value={addressDraft.address} onChange={(event) => { setAddressBookError(''); setAddressDraft((draft) => ({ ...draft, address: event.target.value })); }} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal" />
-                            </label>
-                            <LocationFields address={addressDraft} onChange={(updater) => {
-                              setAddressDraft(updater);
-                              setAddressBookError('');
-                            }} compact />
-                          </div>
-                          <label className="flex items-center gap-2 text-[10px] font-medium text-gray-600">
-                            <input type="checkbox" checked={addressDraft.isDefault} onChange={(event) => setAddressDraft((draft) => ({ ...draft, isDefault: event.target.checked }))} className="accent-blue-700" />
-                            Set as my default address
-                          </label>
-                          {addressBookError && <p role="alert" className="text-xs font-medium text-red-600">{addressBookError}</p>}
-                          <div className="flex gap-2">
-                            <button type="button" onClick={() => { setAddressFormOpen(false); setEditingAddressId(null); setAddressBookError(''); }} className="flex-1 rounded-md border border-gray-200 px-3 py-2 text-[10px] font-semibold text-gray-700">Cancel</button>
-                            <button type="submit" className="flex-1 rounded-md bg-blue-700 px-3 py-2 text-[10px] font-semibold text-white hover:bg-blue-800">{editingAddressId ? 'Save address' : 'Add address'}</button>
-                          </div>
-                        </form>
+                  <div className="flex min-w-0 items-center gap-3 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-4">
+                    <label title="Change profile photo" className="group relative block h-14 w-14 shrink-0 cursor-pointer overflow-hidden rounded-full focus-within:ring-2 focus-within:ring-amber-500 focus-within:ring-offset-2">
+                      {profilePhotoPreview || currentUser.profileImage ? (
+                        <img src={profilePhotoPreview || currentUser.profileImage} alt="" className="h-full w-full object-cover" />
+                      ) : (
+                        <span className="flex h-full w-full items-center justify-center rounded-full bg-amber-100 text-sm font-semibold text-amber-900">
+                          {currentUser.name.split(' ').slice(0, 2).map((part) => part[0]).join('').slice(0, 2).toUpperCase()}
+                        </span>
                       )}
-                    </section>
-                  </div>
-
-                  <div className="flex gap-3">
-                    <button type="button" onClick={() => { setProfilePhotoFile(null); setProfilePhotoPreview(''); setProfileEdit(true); }} className="flex-1 rounded-md bg-blue-700 px-4 py-3 text-xs font-semibold text-white hover:bg-blue-800">Edit profile</button>
-                    <button type="button" onClick={logoutUser} className="flex-1 rounded-md border border-gray-200 px-4 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">Logout</button>
-                  </div>
-                </div>
-              ) : (
-                <form onSubmit={saveProfile} className="space-y-4">
-                  <div className="flex items-center gap-4 rounded-md border border-gray-200 bg-gray-50 p-3">
-                    {profilePhotoPreview || currentUser.profileImage ? (
-                      <img src={profilePhotoPreview || currentUser.profileImage} alt="Profile preview" className="h-16 w-16 rounded-full object-cover" />
-                    ) : (
-                      <span className="flex h-16 w-16 items-center justify-center rounded-full bg-gray-900 text-sm font-semibold text-white">
-                        {profileDraft.name.split(' ').slice(0, 2).map((part) => part[0]).join('').slice(0, 2).toUpperCase()}
+                      <span aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-full bg-[#0F172A]/60 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                        <i className="fa-solid fa-pen-to-square text-sm"></i>
                       </span>
-                    )}
-                    <label className="cursor-pointer text-[11px] font-semibold text-gray-600">
-                      Profile photo
                       <input
                         type="file"
                         accept="image/jpeg,image/png,image/webp"
-                        className="mt-1 block w-full text-xs font-normal text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-white file:px-3 file:py-2 file:text-xs file:font-semibold file:text-gray-700"
+                        aria-label="Change profile photo"
+                        className="sr-only"
                         onChange={(event) => {
                           const file = event.target.files?.[0] || null;
-                          if (!file) {
-                            setProfilePhotoFile(null);
-                            setProfilePhotoPreview('');
-                            return;
-                          }
+                          if (!file) return;
+                          event.target.value = '';
                           if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
                             notify('Choose a JPG, PNG, or WebP profile photo.', 'error');
-                            event.target.value = '';
                             return;
                           }
                           if (file.size > 5 * 1024 * 1024) {
                             notify('Profile photos must be 5 MB or smaller.', 'error');
-                            event.target.value = '';
                             return;
                           }
+                          setProfileDraft(currentUser);
+                          setProfileEdit(true);
                           setProfilePhotoFile(file);
                           setProfilePhotoPreview(URL.createObjectURL(file));
                         }}
                       />
                     </label>
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="text-[11px] font-semibold text-gray-600">First name
-                      <input required minLength={1} maxLength={80} autoComplete="given-name" value={profileDraft.firstName || ''} onChange={(event) => setProfileDraft((draft) => ({ ...draft, firstName: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-100" />
-                    </label>
-                    <label className="text-[11px] font-semibold text-gray-600">Last name
-                      <input required minLength={1} maxLength={80} autoComplete="family-name" value={profileDraft.lastName || ''} onChange={(event) => setProfileDraft((draft) => ({ ...draft, lastName: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-100" />
-                    </label>
-                    <label className="text-[11px] font-semibold text-gray-600">Phone number
-                      <input required type="tel" autoComplete="tel" value={profileDraft.phone} onChange={(event) => setProfileDraft((draft) => ({ ...draft, phone: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-100" />
-                    </label>
-                    <label className="text-[11px] font-semibold text-gray-600">Email address
-                      <input required type="email" autoComplete="email" value={profileDraft.email} onChange={(event) => setProfileDraft((draft) => ({ ...draft, email: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-200 px-3 py-2 text-xs font-normal text-gray-800 focus:outline-none focus:ring-1 focus:ring-blue-100" />
-                    </label>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold capitalize text-[#0F172A]">{currentUser.name}</p>
+                      <p title={currentUser.email} className="mt-0.5 truncate text-xs text-gray-500">{currentUser.email}</p>
+                      <span className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-semibold text-amber-800">
+                        <i className="fa-solid fa-circle-check" aria-hidden="true"></i>
+                        Verified Customer
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="flex gap-3">
-                    <button type="button" onClick={() => { setProfileEdit(false); setProfileDraft(currentUser); setProfilePhotoFile(null); setProfilePhotoPreview(''); }} className="flex-1 rounded-md border border-gray-200 px-4 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">Cancel</button>
-                    <button type="submit" className="flex-1 rounded-md bg-blue-700 px-4 py-3 text-xs font-semibold text-white hover:bg-blue-800">Save changes</button>
+                  {!profileEdit ? (
+                    <>
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">First name</p>
+                            <p className="mt-1 truncate text-sm font-semibold text-gray-800">{currentUser.firstName || currentUser.name.split(' ')[0] || ''}</p>
+                          </div>
+                          <div className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Last name</p>
+                            <p className="mt-1 truncate text-sm font-semibold text-gray-800">{currentUser.lastName || currentUser.name.split(' ').slice(1).join(' ') || ''}</p>
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3">
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Phone</p>
+                          <p className="mt-1 text-sm font-semibold text-gray-800">{currentUser.phone}</p>
+                        </div>
+                        <div className="min-w-0 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3">
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Email</p>
+                          <p title={currentUser.email} className="mt-1 truncate text-sm font-semibold text-gray-800">{currentUser.email}</p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        <button
+                          type="button"
+                          onClick={() => { setProfileDraft(currentUser); setProfileEdit(true); }}
+                          className="w-full rounded-lg bg-[#0F172A] px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800"
+                        >
+                          <i className="fa-solid fa-pen-to-square mr-2" aria-hidden="true"></i>
+                          Edit Profile
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLogoutConfirmOpen(true)}
+                          className="w-full rounded-lg border border-gray-200 bg-white px-4 py-3 text-sm font-semibold text-gray-700 transition hover:bg-gray-50"
+                        >
+                          Logout
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <form onSubmit={saveProfile} className="space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <label className="block rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2.5 text-[11px] font-semibold text-gray-600">
+                          First Name
+                          <input required minLength={1} maxLength={80} autoComplete="given-name" value={profileDraft.firstName || ''} onChange={(event) => setProfileDraft((draft) => ({ ...draft, firstName: event.target.value }))} className="mt-1.5 block w-full min-w-0 border-0 bg-transparent p-0 text-sm font-medium text-gray-900 outline-none focus:ring-0" />
+                        </label>
+                        <label className="block rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2.5 text-[11px] font-semibold text-gray-600">
+                          Last Name
+                          <input required minLength={1} maxLength={80} autoComplete="family-name" value={profileDraft.lastName || ''} onChange={(event) => setProfileDraft((draft) => ({ ...draft, lastName: event.target.value }))} className="mt-1.5 block w-full min-w-0 border-0 bg-transparent p-0 text-sm font-medium text-gray-900 outline-none focus:ring-0" />
+                        </label>
+                      </div>
+                      <label className="block rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2.5 text-[11px] font-semibold text-gray-600">
+                        Phone
+                        <input required type="tel" autoComplete="tel" value={profileDraft.phone} onChange={(event) => setProfileDraft((draft) => ({ ...draft, phone: event.target.value }))} className="mt-1.5 block w-full min-w-0 border-0 bg-transparent p-0 text-sm font-medium text-gray-900 outline-none focus:ring-0" />
+                      </label>
+                      <label className="block rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2.5 text-[11px] font-semibold text-gray-600">
+                        Email
+                        <input required type="email" autoComplete="email" value={profileDraft.email} onChange={(event) => setProfileDraft((draft) => ({ ...draft, email: event.target.value }))} className="mt-1.5 block w-full min-w-0 border-0 bg-transparent p-0 text-sm font-medium text-gray-900 outline-none focus:ring-0" />
+                      </label>
+
+                      <div className="flex gap-3 pt-1">
+                        <button type="button" onClick={() => { setProfileEdit(false); setProfileDraft(currentUser); setProfilePhotoFile(null); setProfilePhotoPreview(''); }} className="flex-1 rounded-lg border border-gray-200 bg-white px-4 py-3 text-xs font-semibold text-gray-700 hover:bg-gray-50">Cancel</button>
+                        <button type="submit" className="flex-1 rounded-lg bg-[#0F172A] px-4 py-3 text-xs font-semibold text-white hover:bg-slate-800">Save changes</button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              ) : (
+                <section className="space-y-3 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#0F172A]">Delivery addresses</h3>
+                      <p className="mt-0.5 text-xs text-gray-500">Manage saved destinations and choose a default for checkout.</p>
+                    </div>
+                    <button type="button" onClick={() => {
+                      setAddressDraft({ label: '', name: currentUser.name, phone: currentUser.phone, email: currentUser.email, address: '', barangay: '', city: '', province: '', isDefault: savedAddresses.length === 0 });
+                      setEditingAddressId(null);
+                      setAddressBookError('');
+                      setAddressFormOpen(true);
+                    }} className="shrink-0 rounded-lg bg-[#0F172A] px-3 py-2 text-[10px] font-semibold text-white hover:bg-slate-800">
+                      <i className="fa-solid fa-plus mr-1" aria-hidden="true"></i>Add address
+                    </button>
                   </div>
-                </form>
+                  {savedAddresses.length ? savedAddresses.map((address) => (
+                    <article key={address.id} className="rounded-lg border border-[#E5E7EB] bg-white p-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-xs font-semibold text-gray-800">{address.label || 'Address'} · {address.name}</p>
+                            {address.isDefault && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[9px] font-semibold uppercase text-amber-800">Default</span>}
+                          </div>
+                          <p className="mt-1 text-[11px] text-gray-600">{address.phone}</p>
+                          <p className="mt-1 break-all text-[11px] text-gray-600">{address.email || currentUser.email}</p>
+                          <p className="mt-1 text-[11px] text-gray-600">{formatDeliveryAddress(address)}</p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {!address.isDefault && <button type="button" onClick={() => setDefaultDeliveryAddress(address.id)} className="text-[10px] font-semibold text-gray-700 hover:text-gray-950">Set default</button>}
+                          <button type="button" onClick={() => startAddressEdit(address)} className="text-[10px] font-semibold text-gray-600 hover:text-gray-900">Edit</button>
+                          <button type="button" onClick={() => removeDeliveryAddress(address.id)} className="text-[10px] font-semibold text-rose-600 hover:text-rose-800">Remove</button>
+                        </div>
+                      </div>
+                    </article>
+                  )) : <p className="rounded-lg border border-[#E5E7EB] bg-white p-3 text-xs text-gray-500">No saved addresses yet. Add one to speed up checkout.</p>}
+
+                  {addressFormOpen && (
+                    <form onSubmit={saveAddressToBook} className="space-y-3 rounded-lg border border-[#E5E7EB] bg-white p-3">
+                      <h4 className="text-xs font-semibold text-gray-800">{editingAddressId ? 'Edit address' : 'Add a new address'}</h4>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <label className="text-[10px] font-semibold text-gray-600">Address label
+                          <input required value={addressDraft.label} onChange={(event) => setAddressDraft((draft) => ({ ...draft, label: event.target.value }))} placeholder="Home, Work, Vacation..." className="mt-1 w-full rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs font-normal" />
+                        </label>
+                        <label className="text-[10px] font-semibold text-gray-600">Recipient name
+                          <input required value={addressDraft.name} onChange={(event) => setAddressDraft((draft) => ({ ...draft, name: event.target.value }))} className="mt-1 w-full rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs font-normal" />
+                        </label>
+                        <label className="text-[10px] font-semibold text-gray-600">Phone number
+                          <input required type="tel" value={addressDraft.phone} onChange={(event) => setAddressDraft((draft) => ({ ...draft, phone: event.target.value }))} className="mt-1 w-full rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs font-normal" />
+                        </label>
+                        <label className="text-[10px] font-semibold text-gray-600 sm:col-span-2">Email address
+                          <input required type="email" autoComplete="email" aria-invalid={Boolean(addressBookError && !isValidEmail(addressDraft.email))} value={addressDraft.email} onChange={(event) => {
+                            const email = event.target.value;
+                            setAddressBookError(email && !isValidEmail(email) ? 'Enter a valid email address for this delivery contact.' : '');
+                            setAddressDraft((draft) => ({ ...draft, email }));
+                          }} className="mt-1 w-full rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs font-normal" />
+                        </label>
+                        <label className="text-[10px] font-semibold text-gray-600 sm:col-span-2">Street / Landmark
+                          <input required aria-invalid={Boolean(addressBookError)} value={addressDraft.address} onChange={(event) => { setAddressBookError(''); setAddressDraft((draft) => ({ ...draft, address: event.target.value })); }} className="mt-1 w-full rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-xs font-normal" />
+                        </label>
+                        <LocationFields address={addressDraft} onChange={(updater) => {
+                          setAddressDraft(updater);
+                          setAddressBookError('');
+                        }} compact />
+                      </div>
+                      <label className="flex items-center gap-2 text-[10px] font-medium text-gray-600">
+                        <input type="checkbox" checked={addressDraft.isDefault} onChange={(event) => setAddressDraft((draft) => ({ ...draft, isDefault: event.target.checked }))} className="accent-amber-600" />
+                        Set as my default address
+                      </label>
+                      {addressBookError && <p role="alert" className="text-xs font-medium text-red-600">{addressBookError}</p>}
+                      <div className="flex gap-2">
+                        <button type="button" onClick={() => { setAddressFormOpen(false); setEditingAddressId(null); setAddressBookError(''); }} className="flex-1 rounded-lg border border-gray-200 px-3 py-2 text-[10px] font-semibold text-gray-700">Cancel</button>
+                        <button type="submit" className="flex-1 rounded-lg bg-[#0F172A] px-3 py-2 text-[10px] font-semibold text-white hover:bg-slate-800">{editingAddressId ? 'Save address' : 'Add address'}</button>
+                      </div>
+                    </form>
+                  )}
+                </section>
               )}
             </div>
           ) : authTab === 'forgot' ? (
@@ -2915,16 +3162,60 @@ function App() {
                 </div>
               </div>
               <div>
-                <h3 className="text-lg font-semibold text-gray-900">Reset your password</h3>
-                <p className="mt-1 text-xs leading-relaxed text-gray-500">Enter the email address associated with your account to request a password reset.</p>
+                <h3 className="text-lg font-semibold text-gray-900">
+                  {resetStep === 'verify' ? 'Verify your email' : resetStep === 'password' ? 'Choose a new password' : 'Reset your password'}
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-gray-500">
+                  {resetStep === 'request'
+                    ? 'We will send a one-time code to the email address on your account.'
+                    : resetStep === 'verify'
+                      ? 'Enter the 6-digit code sent to your email. You can choose a new password only after the code is verified. If you do not receive a code, check your email address and spam folder.'
+                      : 'Your email is verified. Choose a new password to finish resetting your account.'}
+                </p>
               </div>
               <form key="forgot-password" onSubmit={submitPasswordReset} className="space-y-4">
-                <label className="block text-xs font-semibold text-gray-700">Email address
-                  <input required name="resetEmail" type="email" autoComplete="email" value={resetEmail} onChange={(event) => { setResetEmail(event.target.value); setResetMessage(''); }} placeholder="you@example.com" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
-                </label>
+                {resetStep !== 'password' && (
+                  <label className="block text-xs font-semibold text-gray-700">Email address
+                    <input required name="resetEmail" type="email" autoComplete="email" value={resetEmail} readOnly={resetStep === 'verify'} onChange={(event) => { setResetEmail(event.target.value); setResetMessage(''); setResetError(''); }} placeholder="you@example.com" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 read-only:bg-gray-50" />
+                  </label>
+                )}
+                {resetStep === 'password' && <p className="break-all rounded-md border border-blue-100 bg-blue-50 p-3 text-xs text-blue-900">Verified email: {resetEmail}</p>}
+                {resetStep === 'verify' && (
+                  <label className="block text-xs font-semibold text-gray-700">6-digit verification code
+                    <input required name="resetCode" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={resetCode} onChange={(event) => { setResetCode(event.target.value.replace(/\D/g, '').slice(0, 6)); setResetError(''); }} placeholder="000000" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal tracking-[0.3em] focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+                  </label>
+                )}
+                {resetStep === 'password' && (
+                  <>
+                    <label className="block text-xs font-semibold text-gray-700">New password
+                      <input required name="resetPassword" type="password" autoComplete="new-password" minLength={6} maxLength={72} value={resetPassword} onChange={(event) => { setResetPassword(event.target.value); setResetError(''); }} placeholder="At least 6 characters" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+                    </label>
+                    <label className="block text-xs font-semibold text-gray-700">Confirm new password
+                      <input required name="resetPasswordConfirmation" type="password" autoComplete="new-password" minLength={6} maxLength={72} value={resetPasswordConfirmation} onChange={(event) => { setResetPasswordConfirmation(event.target.value); setResetError(''); }} placeholder="Re-enter your new password" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+                    </label>
+                  </>
+                )}
                 {resetMessage && <p role="status" className="rounded-md border border-blue-100 bg-blue-50 p-3 text-xs text-blue-800">{resetMessage}</p>}
-                <button type="submit" className="w-full rounded-md bg-gray-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-gray-800">Request password reset</button>
-                <button type="button" onClick={() => { setAuthError(''); setAuthTab('login'); }} className="w-full text-xs font-medium text-gray-500 hover:text-gray-800">Return to sign in</button>
+                {resetError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-700">{resetError}</p>}
+                <button type="submit" disabled={resetLoading} className="w-full rounded-md bg-brand-blue px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-800 disabled:cursor-wait disabled:opacity-60">
+                  {resetLoading ? 'Please wait...' : resetStep === 'request' ? 'Send reset code' : resetStep === 'verify' ? 'Verify code' : 'Change password'}
+                </button>
+                <div className="flex items-center justify-between text-xs">
+                  {resetStep !== 'request' ? (
+                    <button type="button" onClick={() => {
+                      setResetStep('request');
+                      setResetToken('');
+                      setResetCode('');
+                      setResetMessage('');
+                      setResetError('');
+                      setResetPassword('');
+                      setResetPasswordConfirmation('');
+                    }} className="font-medium text-gray-500 hover:text-gray-800">
+                      {resetStep === 'verify' ? 'Use another email' : 'Start over'}
+                    </button>
+                  ) : <span />}
+                  <button type="button" onClick={() => { setAuthError(''); setAuthTab('login'); clearPasswordReset(); }} className="font-medium text-gray-500 hover:text-gray-800">Return to sign in</button>
+                </div>
               </form>
             </div>
           ) : (
@@ -2998,15 +3289,26 @@ function App() {
                     )}
                   </>
                 )}
-                <label className="block text-xs font-semibold text-gray-700">{authTab === 'login' ? 'Email or username' : 'Email address'}
-                  <input required name="email" type={authTab === 'login' ? 'text' : 'email'} autoComplete={authTab === 'login' ? 'username' : 'email'} defaultValue={authTab === 'login' ? currentUser.email || '' : ''} placeholder={authTab === 'login' ? 'your email or username' : 'you@example.com'} className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+                <label className="block text-xs font-semibold text-gray-700">{authTab === 'login' ? 'Email' : 'Email address'}
+                  {authTab === 'login' ? (
+                    <span className="relative mt-1.5 block">
+                      {loginEmailSuggestion && (
+                        <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-3 z-0 flex items-center whitespace-pre text-sm font-normal">
+                          <span className="text-transparent">{loginEmail}</span><span className="text-gray-400">{loginEmailSuggestion}</span>
+                        </span>
+                      )}
+                      <input required name="email" type="text" autoComplete="email" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} onBlur={(event) => setLoginEmail(completeGmailAddress(event.currentTarget.value))} placeholder="Enter your email" className="relative z-10 mt-0 w-full rounded-md border border-gray-200 bg-transparent px-3 py-2.5 text-sm font-normal focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+                    </span>
+                  ) : (
+                    <input required name="email" type="email" autoComplete="email" defaultValue={currentUser.email || ''} placeholder="you@example.com" className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
+                  )}
                 </label>
                 <label className="block text-xs font-semibold text-gray-700">Password
                   <input required name="password" type="password" autoComplete={authTab === 'login' ? 'current-password' : 'new-password'} minLength={authTab === 'login' ? undefined : 6} maxLength={authTab === 'login' ? undefined : 72} placeholder={authTab === 'login' ? 'Enter your password' : 'At least 6 characters'} className="mt-1.5 w-full rounded-md border border-gray-200 px-3 py-2.5 text-sm font-normal focus:border-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-100" />
                 </label>
                 {authTab === 'login' ? (
                   <div className="text-right">
-                    <button type="button" onClick={() => { setAuthTab('forgot'); setResetEmail(''); setResetMessage(''); }} className="text-xs font-semibold text-gray-700 hover:text-gray-900">Forgot password?</button>
+                    <button type="button" onClick={startPasswordReset} className="text-xs font-semibold text-gray-700 hover:text-gray-900">Forgot password?</button>
                   </div>
                 ) : (
                   <label className="block text-xs font-semibold text-gray-700">Confirm password
@@ -3026,6 +3328,20 @@ function App() {
               )}
             </div>
           )}
+        </Modal>
+      )}
+
+      {logoutConfirmOpen && (
+        <Modal title="Confirm logout" icon="fa-right-from-bracket" onClose={() => {
+          if (!logoutLoading) setLogoutConfirmOpen(false);
+        }} size="max-w-sm">
+          <div className="space-y-4">
+            <p className="text-sm leading-relaxed text-gray-600">Are you sure you want to log out of your customer account?</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setLogoutConfirmOpen(false)} disabled={logoutLoading} className="rounded-md border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60">Cancel</button>
+              <button type="button" onClick={confirmCustomerLogout} disabled={logoutLoading} className="rounded-md bg-[#0F172A] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-wait disabled:opacity-60">{logoutLoading ? 'Logging out…' : 'Log out'}</button>
+            </div>
+          </div>
         </Modal>
       )}
 
