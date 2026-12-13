@@ -8,6 +8,10 @@
 ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 9999px; }
 ::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
 
+input[type="search"]::-webkit-search-cancel-button {
+  filter: brightness(0) invert(1);
+}
+
 /* Tabular numbers */
 .tabular { font-variant-numeric: tabular-nums; }
 

@@ -254,7 +254,8 @@ function App() {
     const filtered = inventoryProducts.filter((product) => {
       const matchesRegion = region === 'ALL' || product.region === region;
       const matchesIsland = island === 'ALL' || product.island === island;
-      const searchableText = [product.name, product.maker, product.province, product.city, product.barangay, product.region, product.badge]
+      const regionName = regionData.regions.find(({ code }) => code === product.region)?.name;
+      const searchableText = [product.name, product.maker, product.province, product.city, product.barangay, product.region, regionName, product.badge]
         .join(' ')
         .toLowerCase();
       return matchesRegion && matchesIsland && (!normalizedQuery || searchableText.includes(normalizedQuery));
@@ -267,7 +268,7 @@ function App() {
       return filtered.sort((a, b) => b.rating - a.rating || b.reviewCount - a.reviewCount || a.name.localeCompare(b.name));
     }
     return filtered;
-  }, [inventoryProducts, query, region, island, sortBy]);
+  }, [inventoryProducts, query, region, island, sortBy, regionData.regions]);
 
   const regions = regionData.regions;
   const islandGroups = useMemo(
@@ -1795,13 +1796,8 @@ function App() {
               }}
               placeholder="Search delicacies, makers, regions..."
               aria-label="Search delicacies"
-              className="w-full rounded-md border border-gray-700 bg-gray-900 py-2 pl-9 pr-9 text-sm text-gray-100 placeholder:text-gray-500 transition focus:border-blue-500 focus:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-900"
+              className="w-full rounded-md border border-gray-700 bg-gray-900 py-2 pl-9 pr-3 text-sm text-gray-100 placeholder:text-gray-500 transition focus:border-blue-500 focus:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-900"
             />
-            {query && (
-              <button type="button" onClick={() => setQuery('')} aria-label="Clear search" className="absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400 hover:text-white">
-                <i className="fa-solid fa-xmark text-sm" aria-hidden="true"></i>
-              </button>
-            )}
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
