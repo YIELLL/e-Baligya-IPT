@@ -503,6 +503,71 @@ test('admins can inspect customers and safely update product inventory and avail
   });
 });
 
+test('sellers can update and delete only their own products', async () => {
+  const sellerId = await createSeller('regression-product-owner@example.test', 'Leyte', 'approved');
+  const otherSellerId = await createSeller('regression-other-product-owner@example.test', 'Leyte', 'approved');
+  const sellerCookie = (await login('regression-product-owner@example.test')).cookie;
+  const otherSellerCookie = (await login('regression-other-product-owner@example.test')).cookie;
+  const productId = `regression-seller-product-${randomUUID()}`;
+  const now = new Date().toISOString();
+  await db('products').insert({
+    id: productId,
+    name: 'Physical store listing',
+    maker: 'Regression Store',
+    province: 'Leyte',
+    city: 'Tacloban City',
+    barangay: 'Barangay 103',
+    price: 250,
+    stock: 8,
+    badge: '',
+    description: 'Original description',
+    image: '',
+    status: 'active',
+    seller_user_id: sellerId,
+    created_at: now,
+    updated_at: now
+  });
+
+  const update = await request(`/seller/products/${productId}`, {
+    method: 'PATCH',
+    cookie: sellerCookie,
+    body: { name: 'Updated listing', price: '275', stock: '3', description: 'Updated description' }
+  });
+  assert.equal(update.response.status, 200);
+  assert.equal(update.body.product.name, 'Updated listing');
+  assert.equal(update.body.product.price, 275);
+  assert.equal(update.body.product.stock, 3);
+  assert.equal(update.body.product.description, 'Updated description');
+
+  const invalidStock = await request(`/seller/products/${productId}`, {
+    method: 'PATCH',
+    cookie: sellerCookie,
+    body: { stock: '-1' }
+  });
+  assert.equal(invalidStock.response.status, 400);
+  assert.equal((await request(`/seller/products/${productId}`, {
+    method: 'PATCH',
+    cookie: otherSellerCookie,
+    body: { stock: '1' }
+  })).response.status, 404);
+  assert.equal((await request(`/seller/products/${productId}`, {
+    method: 'PATCH',
+    cookie: customerCookie,
+    body: { stock: '1' }
+  })).response.status, 403);
+  assert.equal((await request(`/seller/products/${productId}`, {
+    method: 'DELETE',
+    cookie: otherSellerCookie
+  })).response.status, 404);
+
+  const deletion = await request(`/seller/products/${productId}`, {
+    method: 'DELETE',
+    cookie: sellerCookie
+  });
+  assert.equal(deletion.response.status, 200);
+  assert.equal(await db('products').where({ id: productId }).first(), undefined);
+});
+
 test('a delivered order cannot be cancelled or moved back', async () => {
   const product = await db('products').where({ status: 'active' }).where('stock', '>', 0).first();
   const checkout = await request('/orders/checkout', {

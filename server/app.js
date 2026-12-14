@@ -1687,6 +1687,144 @@ app.get('/api/seller/products', requireUser, requireRole('seller'), async (req, 
   res.json({ products: await withScores(db, products) });
 });
 
+app.patch('/api/seller/products/:productId', requireUser, requireRole('seller'), parseSellerProductImage, async (req, res) => {
+  const seller = await db('seller_profiles').where({ user_id: req.user.id }).first();
+  if (!seller || seller.status !== 'approved') {
+    return res.status(403).json({ error: 'Your seller account must be approved before editing products.' });
+  }
+  const product = await db('products').where({
+    id: req.params.productId,
+    seller_user_id: req.user.id
+  }).first();
+  if (!product) return res.status(404).json({ error: 'Product not found.' });
+
+  const changes = {};
+  if (req.body?.name !== undefined) {
+    if (typeof req.body.name !== 'string' || req.body.name.trim().length < 2 || req.body.name.trim().length > 180) {
+      return res.status(400).json({ error: 'Product name must be between 2 and 180 characters.' });
+    }
+    changes.name = req.body.name.trim();
+  }
+  if (req.body?.price !== undefined) {
+    const price = Number(req.body.price);
+    if (!Number.isInteger(price) || price < 1 || price > 10000000) {
+      return res.status(400).json({ error: 'Enter a valid product price.' });
+    }
+    changes.price = price;
+  }
+  if (req.body?.stock !== undefined) {
+    const stock = Number(req.body.stock);
+    if (!Number.isInteger(stock) || stock < 0 || stock > 1000000) {
+      return res.status(400).json({ error: 'Stock must be a non-negative whole number.' });
+    }
+    changes.stock = stock;
+  }
+  if (req.body?.description !== undefined) {
+    if (typeof req.body.description !== 'string') {
+      return res.status(400).json({ error: 'Product description must be text.' });
+    }
+    changes.description = req.body.description.trim().slice(0, 2000);
+  }
+  const imageFormat = req.file ? detectProductImageFormat(req.file.buffer, req.file.mimetype) : null;
+  if (req.file && !imageFormat) {
+    return res.status(400).json({ error: 'Choose a valid JPG, PNG, or WebP image.' });
+  }
+  if (!Object.keys(changes).length && !req.file) {
+    return res.status(400).json({ error: 'No product changes were provided.' });
+  }
+
+  const newImageName = imageFormat ? `${randomUUID()}${imageFormat.extension}` : '';
+  const newImagePath = newImageName ? path.join(productImagesDirectory, newImageName) : '';
+  if (newImageName) changes.image = `/api/product-images/${newImageName}`;
+  changes.updated_at = new Date().toISOString();
+  try {
+    if (newImagePath) {
+      await mkdir(productImagesDirectory, { recursive: true });
+      await writeFile(newImagePath, req.file.buffer, { flag: 'wx' });
+    }
+    const updatedCount = await db('products').where({
+      id: product.id,
+      seller_user_id: req.user.id
+    }).update(changes);
+    if (!updatedCount) {
+      if (newImagePath) {
+        try {
+          await unlink(newImagePath);
+        } catch (cleanupError) {
+          if (cleanupError.code !== 'ENOENT') {
+            console.error('Failed to remove product image after product update was rejected:', cleanupError);
+          }
+        }
+      }
+      return res.status(404).json({ error: 'Product not found.' });
+    }
+  } catch (error) {
+    if (newImagePath) {
+      try {
+        await unlink(newImagePath);
+      } catch (cleanupError) {
+        if (cleanupError.code !== 'ENOENT') {
+          console.error('Failed to remove product image after product update failed:', cleanupError);
+        }
+      }
+    }
+    throw error;
+  }
+
+  let warning;
+  if (newImageName && product.image) {
+    const oldImage = /^\/api\/product-images\/([0-9a-f-]{36}\.(?:jpg|png|webp))$/.exec(product.image);
+    if (oldImage) {
+      try {
+        await unlink(path.join(productImagesDirectory, oldImage[1]));
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          console.error(`Could not remove replaced product image for ${product.id}:`, error);
+          warning = 'Product was updated, but its previous image could not be removed.';
+        }
+      }
+    }
+  }
+
+  const [updatedProduct] = await withScores(db, [await productsWithLocation(db)
+    .where({ 'products.id': product.id })
+    .first()]);
+  res.json({ product: updatedProduct, warning });
+});
+
+app.delete('/api/seller/products/:productId', requireUser, requireRole('seller'), async (req, res) => {
+  const seller = await db('seller_profiles').where({ user_id: req.user.id }).first();
+  if (!seller || seller.status !== 'approved') {
+    return res.status(403).json({ error: 'Your seller account must be approved before deleting products.' });
+  }
+  const product = await db.transaction(async (trx) => {
+    let query = trx('products').where({
+      id: req.params.productId,
+      seller_user_id: req.user.id
+    });
+    if (process.env.DB_CLIENT === 'pg' || process.env.NODE_ENV === 'production') query = query.forUpdate();
+    const ownedProduct = await query.first();
+    if (!ownedProduct) return null;
+    await trx('products').where({ id: ownedProduct.id }).delete();
+    return ownedProduct;
+  });
+  if (!product) return res.status(404).json({ error: 'Product not found.' });
+
+  let warning;
+  const image = /^\/api\/product-images\/([0-9a-f-]{36}\.(?:jpg|png|webp))$/.exec(product.image || '');
+  if (image) {
+    try {
+      await unlink(path.join(productImagesDirectory, image[1]));
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        console.error(`Could not remove product image for deleted product ${product.id}:`, error);
+        warning = 'Product was deleted, but its image could not be removed.';
+      }
+    }
+  }
+  res.json({ productId: product.id, warning });
+});
+
 app.get('/api/seller/orders', requireUser, requireRole('seller'), async (req, res) => {
   const sellerItems = await db('order_items').where({ seller_user_id: req.user.id });
   const orderIds = [...new Set(sellerItems.map((item) => item.order_id))];

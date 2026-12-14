@@ -4,7 +4,10 @@ import PhilippineSun from './PhilippineSun.jsx';
 import Modal from './Modal.jsx';
 import { ProductReviews, RatingSummary } from './Reviews.jsx';
 import SalesOverview from './SalesOverview.jsx';
+import SellerOrderMap from './SellerOrderMap.jsx';
 import { groupMessageThreads, groupSellerCustomerAccounts } from './messageThreads.js';
+import ConversationActionsMenu from './ConversationActionsMenu.jsx';
+import { readPinnedThreadIds, savePinnedThreadIds } from './messagePreferences.js';
 import NotificationBell from './NotificationBell.jsx';
 import { toCsvCell } from './orderUtils.js';
 import { buildSellerSalesReport } from './salesOverview.js';
@@ -77,9 +80,13 @@ const SELLER_NAV_ITEMS = [
 
 const fieldClassName = 'mt-1 w-full rounded-md border border-gray-200 bg-white px-3 py-2.5 text-sm font-normal text-gray-900 focus:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-100';
 
-export default function SellerDashboard({ user, onBrowse, onLogout, onProductCreated }) {
+export default function SellerDashboard({ user, onBrowse, onLogout, onProductCreated, onProductUpdated, onProductDeleted }) {
   const [products, setProducts] = useState([]);
   const [reviewsProduct, setReviewsProduct] = useState(null);
+  const [editingProduct, setEditingProduct] = useState(null);
+  const [productToDelete, setProductToDelete] = useState(null);
+  const [deletingProductId, setDeletingProductId] = useState('');
+  const [selectedOrder, setSelectedOrder] = useState(null);
   const [orders, setOrders] = useState([]);
   const [salesPeriod, setSalesPeriod] = useState('30');
   const [salesDate, setSalesDate] = useState(() => toLocalDateInputValue(new Date()));
@@ -91,6 +98,10 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
   const [sendingAdminMessage, setSendingAdminMessage] = useState('');
   const [selectedMessageAccountId, setSelectedMessageAccountId] = useState('');
   const [selectedMessageThreadId, setSelectedMessageThreadId] = useState('');
+  const pinnedMessagesStorageKey = `ebaligya:seller:pinned-messages:${user.id || 'default'}`;
+  const [pinnedMessageThreadIds, setPinnedMessageThreadIds] = useState(() =>
+    readPinnedThreadIds(pinnedMessagesStorageKey)
+  );
   const [messageSearch, setMessageSearch] = useState('');
   const [form, setForm] = useState(initialProduct);
   const [loading, setLoading] = useState(true);
@@ -102,6 +113,7 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
   const [imagePreview, setImagePreview] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const imageInputRef = useRef(null);
+  const editImageInputRef = useRef(null);
   const [error, setError] = useState('');
   const [orderError, setOrderError] = useState('');
   const [orderNotice, setOrderNotice] = useState('');
@@ -145,7 +157,18 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
     specificDate: salesDate
   }), [orders, salesPeriod, salesDate]);
   const messageThreads = useMemo(() => groupMessageThreads(messages, 'seller'), [messages]);
-  const messageAccounts = useMemo(() => groupSellerCustomerAccounts(messages), [messages]);
+  const messageAccounts = useMemo(() => groupSellerCustomerAccounts(messages)
+    .map((account) => ({
+      ...account,
+      threads: [...account.threads].sort((left, right) =>
+        Number(pinnedMessageThreadIds.includes(`customer:${right.threadId}`))
+        - Number(pinnedMessageThreadIds.includes(`customer:${left.threadId}`))
+      )
+    }))
+    .sort((left, right) =>
+      Number(right.threads.some((thread) => pinnedMessageThreadIds.includes(`customer:${thread.threadId}`)))
+      - Number(left.threads.some((thread) => pinnedMessageThreadIds.includes(`customer:${thread.threadId}`)))
+    ), [messages, pinnedMessageThreadIds]);
   const filteredMessageAccounts = useMemo(() => {
     const needle = messageSearch.trim().toLowerCase();
     if (!needle) return messageAccounts;
@@ -160,8 +183,18 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
   }, [messageAccounts, messageSearch]);
   const selectedMessageAccount = filteredMessageAccounts.find((account) => account.accountId === selectedMessageAccountId) || null;
   const selectedMessageThread = selectedMessageAccount?.threads.find((thread) => thread.threadId === selectedMessageThreadId) || null;
-  const adminMessageThreads = useMemo(() => groupMessageThreads(adminMessages, 'seller'), [adminMessages]);
+  const adminMessageThreads = useMemo(() => groupMessageThreads(adminMessages, 'seller')
+    .sort((left, right) =>
+      Number(pinnedMessageThreadIds.includes(`admin:${right.threadId}`))
+      - Number(pinnedMessageThreadIds.includes(`admin:${left.threadId}`))
+    ), [adminMessages, pinnedMessageThreadIds]);
   const adminUnreadCount = adminMessageThreads.reduce((count, thread) => count + thread.unreadCount, 0);
+
+  const togglePinnedMessageThread = (threadId) => {
+    setPinnedMessageThreadIds((current) => current.includes(threadId)
+      ? current.filter((id) => id !== threadId)
+      : [...current, threadId]);
+  };
 
   const updateSellerOrders = (nextOrders) => {
     const newOrders = orderFeedInitialized.current
@@ -303,6 +336,10 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  useEffect(() => {
+    savePinnedThreadIds(pinnedMessagesStorageKey, pinnedMessageThreadIds);
+  }, [pinnedMessagesStorageKey, pinnedMessageThreadIds]);
+
   const markMessageAsRead = async (threadId) => {
     setMessageError('');
     try {
@@ -396,20 +433,70 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
       productForm.append('stock', form.stock);
       productForm.append('description', form.description);
       if (imageFile) productForm.append('imageFile', imageFile);
-      const { product } = await apiRequest('/seller/products', {
-        method: 'POST',
+      const { product, warning } = await apiRequest(editingProduct
+        ? `/seller/products/${encodeURIComponent(editingProduct.id)}`
+        : '/seller/products', {
+        method: editingProduct ? 'PATCH' : 'POST',
         body: productForm
       });
-      onProductCreated?.(product);
+      if (editingProduct) {
+        setProducts((current) => current.map((item) => item.id === product.id ? product : item));
+        onProductUpdated?.(product);
+      } else {
+        onProductCreated?.(product);
+      }
       setForm(initialProduct);
       setImageFile(null);
       if (imageInputRef.current) imageInputRef.current.value = '';
-      setNotice('Product listing added to the marketplace.');
-      await loadSellerData();
+      if (editImageInputRef.current) editImageInputRef.current.value = '';
+      setEditingProduct(null);
+      setNotice(warning || (editingProduct ? 'Product listing updated.' : 'Product listing added to the marketplace.'));
+      if (!editingProduct) await loadSellerData();
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const startEditingProduct = (product) => {
+    setEditingProduct(product);
+    setForm({
+      name: product.name,
+      price: String(product.price),
+      stock: String(product.stock),
+      description: product.description || ''
+    });
+    setImageFile(null);
+    setError('');
+    if (editImageInputRef.current) editImageInputRef.current.value = '';
+  };
+
+  const closeProductEditor = () => {
+    if (saving) return;
+    setEditingProduct(null);
+    setForm(initialProduct);
+    setImageFile(null);
+    setError('');
+    if (editImageInputRef.current) editImageInputRef.current.value = '';
+  };
+
+  const deleteSellerProduct = async () => {
+    if (!productToDelete || deletingProductId) return;
+    setDeletingProductId(productToDelete.id);
+    setError('');
+    try {
+      const { warning } = await apiRequest(`/seller/products/${encodeURIComponent(productToDelete.id)}`, {
+        method: 'DELETE'
+      });
+      setProducts((current) => current.filter((product) => product.id !== productToDelete.id));
+      onProductDeleted?.(productToDelete.id);
+      setProductToDelete(null);
+      setNotice(warning || 'Product deleted from your listings.');
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setDeletingProductId('');
     }
   };
 
@@ -422,6 +509,17 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
     setRefreshing(true);
     await loadSellerData();
     setRefreshing(false);
+  };
+
+  const openOrderDetails = (order) => setSelectedOrder(order);
+  const openSalesOrder = (orderNumber) => {
+    const order = orders.find((item) => item.orderNumber === orderNumber || item.id === orderNumber);
+    if (!order) {
+      setOrderError(`Transaction ${orderNumber} is no longer available. Refresh your orders and try again.`);
+      return;
+    }
+    setOrderError('');
+    setSelectedOrder(order);
   };
 
   const advanceOrderStatus = async (order) => {
@@ -548,9 +646,6 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
             <button type="button" onClick={refreshSellerData} disabled={refreshing} className="rounded-md border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 disabled:opacity-60">
               <i className={`fa-solid ${refreshing ? 'fa-spinner fa-spin' : 'fa-rotate-right'} mr-1.5`} aria-hidden="true"></i>
               <span className="hidden sm:inline">{refreshing ? 'Refreshing' : 'Refresh'}</span>
-            </button>
-            <button type="button" onClick={onBrowse} className="hidden rounded-md border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-600 hover:bg-gray-50 sm:block">
-              View store
             </button>
             <button type="button" onClick={onLogout} className="rounded-md bg-gray-950 px-3 py-2 text-xs font-semibold text-white hover:bg-gray-800 lg:hidden">
               Sign out
@@ -706,6 +801,7 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
               </div>
               {salesReport.orders.length ? (
                 <div className="overflow-x-auto rounded-md border border-gray-100">
+                  {orderError && <p role="alert" className="border-b border-red-100 bg-red-50 px-4 py-3 text-xs text-red-700">{orderError}</p>}
                   <table className="w-full min-w-[640px] text-left text-xs">
                     <thead className="border-b border-gray-100 bg-gray-50 text-[10px] uppercase tracking-wider text-gray-400">
                       <tr><th className="px-4 py-3 font-semibold">Order</th><th className="px-4 py-3 font-semibold">Date</th><th className="px-4 py-3 font-semibold">Products</th><th className="px-4 py-3 font-semibold">Units</th><th className="px-4 py-3 font-semibold">Order value</th><th className="px-4 py-3 font-semibold">Status</th></tr>
@@ -713,7 +809,11 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                     <tbody className="divide-y divide-gray-100">
                       {salesReport.orders.map((order) => (
                         <tr key={order.orderNumber} className="hover:bg-gray-50">
-                          <td className="px-4 py-3 font-semibold text-gray-800">{order.orderNumber}</td>
+                          <td className="px-4 py-3 font-semibold">
+                            <button type="button" onClick={() => openSalesOrder(order.orderNumber)} aria-label={`View transaction details for ${order.orderNumber}`} className="text-blue-700 underline-offset-2 hover:text-blue-900 hover:underline">
+                              {order.orderNumber}
+                            </button>
+                          </td>
                           <td className="px-4 py-3 text-gray-600">{formatDate(order.createdAt)}</td>
                           <td className="px-4 py-3 text-gray-600">{order.products}</td>
                           <td className="px-4 py-3 text-gray-600">{order.units}</td>
@@ -843,6 +943,14 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                             <span className="text-sm font-bold text-gray-900">{formatPeso(product.price)}</span>
                             <span className="text-xs text-gray-500">{product.stock} in stock</span>
                           </div>
+                          <div className="mt-4 flex gap-2">
+                            <button type="button" onClick={() => startEditingProduct(product)} className="flex-1 rounded-md border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50">
+                              <i className="fa-solid fa-pen-to-square mr-1.5" aria-hidden="true"></i>Edit listing
+                            </button>
+                            <button type="button" onClick={() => { setError(''); setProductToDelete(product); }} className="rounded-md border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50" aria-label={`Delete ${product.name}`}>
+                              <i className="fa-solid fa-trash-can" aria-hidden="true"></i>
+                            </button>
+                          </div>
                         </div>
                       </article>
                     ))}
@@ -864,12 +972,16 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                 <div className="divide-y divide-gray-100">
                   {orders.map((order) => (
                     <article key={order.id} className="flex flex-wrap items-start justify-between gap-4 p-5 hover:bg-gray-50/70">
-                      <div className="min-w-0">
-                        <p className="font-mono text-xs font-semibold text-gray-900">{order.orderNumber}</p>
-                        <p className="mt-1 text-[11px] text-gray-400">{formatDate(order.createdAt)}</p>
-                        <p className="mt-2 text-xs text-gray-700">{order.items.map((item) => `${item.name} × ${item.quantity}`).join(', ')}</p>
-                        <p className="mt-1 text-xs text-gray-500">Deliver to {[order.deliveryAddress.province, order.deliveryAddress.city, order.deliveryAddress.barangay ? `Brgy. ${order.deliveryAddress.barangay}` : ''].filter(Boolean).join(', ')}</p>
-                      </div>
+                      <button type="button" onClick={() => openOrderDetails(order)} aria-label={`View details for order ${order.orderNumber}`} className="min-w-0 flex-1 text-left">
+                        <span className="flex items-center gap-2 font-mono text-xs font-semibold text-gray-900">
+                          {order.orderNumber}
+                          <i className="fa-solid fa-arrow-up-right-from-square text-[10px] text-blue-600" aria-hidden="true"></i>
+                        </span>
+                        <span className="mt-1 block text-[11px] text-gray-400">{formatDate(order.createdAt)}</span>
+                        <span className="mt-2 block text-xs text-gray-700">{order.items.map((item) => `${item.name} × ${item.quantity}`).join(', ')}</span>
+                        <span className="mt-1 block text-xs text-gray-500">Deliver to {[order.deliveryAddress?.province, order.deliveryAddress?.city, order.deliveryAddress?.barangay ? `Brgy. ${order.deliveryAddress.barangay}` : ''].filter(Boolean).join(', ') || 'Address unavailable'}</span>
+                        <span className="mt-2 block text-[11px] font-semibold text-blue-700">View transaction and delivery details</span>
+                      </button>
                       <div className="flex min-w-[145px] flex-col items-start gap-2 sm:items-end">
                         <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${order.status === 'delivered' ? 'bg-emerald-50 text-emerald-700' : order.status === 'cancelled' ? 'bg-red-50 text-red-700' : 'bg-blue-50 text-blue-700'}`}>{formatStatus(order.status)}</span>
                         <span className="text-[11px] text-gray-500">Payment: {order.paymentStatus === 'demo' ? 'Not charged' : order.paymentStatus}</span>
@@ -946,6 +1058,9 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                             <span className="block truncate text-sm font-semibold">{account.senderName}</span>
                             <span className="mt-0.5 block text-[10px] text-gray-400">{account.threads.length} conversation{account.threads.length === 1 ? '' : 's'}</span>
                           </span>
+                          {account.threads.some((thread) => pinnedMessageThreadIds.includes(`customer:${thread.threadId}`)) && (
+                            <span className="shrink-0 rounded-full bg-amber-50 px-2 py-1 text-[9px] font-semibold text-amber-700">Pinned</span>
+                          )}
                           {account.unreadCount > 0 && <span aria-label={`${account.unreadCount} unread`} className="h-2.5 w-2.5 shrink-0 rounded-full bg-blue-600" />}
                         </button>
                       );
@@ -973,15 +1088,13 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                             <p className="truncate text-[10px] text-gray-500">{selectedMessageAccount.senderName} · {selectedMessageAccount.senderEmail}</p>
                           </div>
                         </div>
-                        {selectedMessageThread.unreadCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => markMessageAsRead(selectedMessageThread.threadId)}
-                            className="shrink-0 rounded-md border border-gray-200 px-2.5 py-1.5 text-[10px] font-semibold text-gray-700 hover:bg-gray-50"
-                          >
-                            Mark read
-                          </button>
-                        )}
+                        <ConversationActionsMenu
+                          isPinned={pinnedMessageThreadIds.includes(`customer:${selectedMessageThread.threadId}`)}
+                          onTogglePin={() => togglePinnedMessageThread(`customer:${selectedMessageThread.threadId}`)}
+                          onMarkRead={selectedMessageThread.unreadCount > 0
+                            ? () => markMessageAsRead(selectedMessageThread.threadId)
+                            : undefined}
+                        />
                       </header>
                       <div aria-label="Conversation messages" className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-gray-50 p-4">
                         {selectedMessageThread.messages.map((message) => (
@@ -1040,7 +1153,10 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                             >
                               <span className="flex items-start justify-between gap-3">
                                 <span className="min-w-0 truncate text-sm font-semibold text-gray-900">{subject}</span>
-                                {thread.unreadCount > 0 && <span aria-label={`${thread.unreadCount} unread`} className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full bg-blue-600" />}
+                                <span className="flex shrink-0 items-center gap-2">
+                                  {pinnedMessageThreadIds.includes(`customer:${thread.threadId}`) && <i className="fa-solid fa-thumbtack text-[10px] text-amber-600" aria-label="Pinned" />}
+                                  {thread.unreadCount > 0 && <span aria-label={`${thread.unreadCount} unread`} className="h-2.5 w-2.5 rounded-full bg-blue-600" />}
+                                </span>
                               </span>
                               <span className="mt-1 block truncate text-xs text-gray-500">{thread.lastMessage.message}</span>
                               <span className="mt-2 block text-[10px] text-gray-400">Last update {formatDate(thread.lastMessage.createdAt)}</span>
@@ -1077,15 +1193,13 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
                           <h3 className="text-sm font-semibold text-gray-900">Administrator conversation</h3>
                           <p className="mt-1 text-xs text-gray-500">{thread.messages.length} messages</p>
                         </div>
-                        {thread.unreadCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => markAdminThreadAsRead(thread.threadId)}
-                            className="rounded-md border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
-                          >
-                            Mark as read
-                          </button>
-                        )}
+                        <ConversationActionsMenu
+                          isPinned={pinnedMessageThreadIds.includes(`admin:${thread.threadId}`)}
+                          onTogglePin={() => togglePinnedMessageThread(`admin:${thread.threadId}`)}
+                          onMarkRead={thread.unreadCount > 0
+                            ? () => markAdminThreadAsRead(thread.threadId)
+                            : undefined}
+                        />
                       </div>
                       <div className="max-h-80 space-y-3 overflow-y-auto rounded-lg bg-gray-50 p-3">
                         {thread.messages.map((message) => (
@@ -1140,6 +1254,154 @@ export default function SellerDashboard({ user, onBrowse, onLogout, onProductCre
       {reviewsProduct && (
         <Modal title={`Reviews of ${reviewsProduct.name}`} icon="fa-star" onClose={() => setReviewsProduct(null)} size="max-w-md">
           <ProductReviews productId={reviewsProduct.id} />
+        </Modal>
+      )}
+      {editingProduct && (
+        <Modal title={`Edit ${editingProduct.name}`} icon="fa-pen-to-square" onClose={closeProductEditor} size="max-w-2xl">
+          <form onSubmit={submitProduct} className="grid gap-4 sm:grid-cols-2">
+            {error && <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-700 sm:col-span-2">{error}</p>}
+            <label className="text-xs font-semibold text-gray-700 sm:col-span-2">Product name
+              <input required minLength={2} maxLength={180} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} className={fieldClassName} />
+            </label>
+            <label className="text-xs font-semibold text-gray-700">Price (PHP)
+              <input required type="number" min="1" max="10000000" step="1" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} className={fieldClassName} />
+            </label>
+            <label className="text-xs font-semibold text-gray-700">Current stock quantity
+              <input required type="number" min="0" max="1000000" step="1" value={form.stock} onChange={(event) => setForm({ ...form, stock: event.target.value })} className={fieldClassName} />
+              <span className="mt-1 block font-normal text-gray-500">Set this to the quantity currently available, including physical-store sales.</span>
+            </label>
+            <label className="text-xs font-semibold text-gray-700 sm:col-span-2">Description
+              <textarea rows="3" maxLength="2000" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} className={fieldClassName} />
+            </label>
+            <div className="sm:col-span-2">
+              <span className="text-xs font-semibold text-gray-700">Replace product image <span className="font-normal text-gray-400">(optional)</span></span>
+              <label htmlFor="seller-edit-product-image" className="mt-1 flex cursor-pointer items-center gap-3 rounded-lg border border-dashed border-gray-300 bg-gray-50 p-3 transition hover:border-blue-300 hover:bg-blue-50/50">
+                <input
+                  ref={editImageInputRef}
+                  id="seller-edit-product-image"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="sr-only"
+                  onChange={(event) => {
+                    const selectedFile = event.target.files?.[0] || null;
+                    if (selectedFile && !['image/jpeg', 'image/png', 'image/webp'].includes(selectedFile.type)) {
+                      setImageFile(null);
+                      setError('Choose a JPG, PNG, or WebP product image.');
+                      event.target.value = '';
+                      return;
+                    }
+                    if (selectedFile && selectedFile.size > 5 * 1024 * 1024) {
+                      setImageFile(null);
+                      setError('Product images must be 5 MB or smaller.');
+                      event.target.value = '';
+                      return;
+                    }
+                    setError('');
+                    setImageFile(selectedFile);
+                  }}
+                />
+                {imagePreview || editingProduct.image ? (
+                  <img src={imagePreview || editingProduct.image} alt="" className="h-16 w-20 rounded object-cover" />
+                ) : <span className="grid h-16 w-20 place-items-center rounded bg-white text-gray-400"><i className="fa-solid fa-image" aria-hidden="true"></i></span>}
+                <span>
+                  <span className="block text-xs font-semibold text-gray-800">{imageFile?.name || 'Choose a new image'}</span>
+                  <span className="mt-1 block text-[11px] font-normal text-gray-500">JPG, PNG, or WebP · maximum 5 MB. Leave unchanged to keep the current image.</span>
+                </span>
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 sm:col-span-2">
+              <button type="button" onClick={closeProductEditor} disabled={saving} className="rounded-md border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60">Cancel</button>
+              <button type="submit" disabled={saving} className="rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60">
+                {saving ? 'Saving...' : 'Save changes'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {productToDelete && (
+        <Modal title="Delete product" icon="fa-trash-can" onClose={() => {
+          if (!deletingProductId) {
+            setProductToDelete(null);
+            setError('');
+          }
+        }} size="max-w-md">
+          <p className="text-sm leading-relaxed text-gray-600">Delete <strong className="text-gray-900">{productToDelete.name}</strong> from your listings? It will no longer be available for purchase. Past order records remain, but reviews attached to this listing will be removed.</p>
+          {error && <p role="alert" className="mt-3 rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</p>}
+          <div className="mt-5 flex justify-end gap-2">
+            <button type="button" onClick={() => { setProductToDelete(null); setError(''); }} disabled={Boolean(deletingProductId)} className="rounded-md border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60">Cancel</button>
+            <button type="button" onClick={deleteSellerProduct} disabled={Boolean(deletingProductId)} className="rounded-md bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60">
+              {deletingProductId ? 'Deleting...' : 'Delete product'}
+            </button>
+          </div>
+        </Modal>
+      )}
+      {selectedOrder && (
+        <Modal title={`Order ${selectedOrder.orderNumber}`} icon="fa-receipt" onClose={() => setSelectedOrder(null)} size="max-w-5xl">
+          <div className="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(18rem,0.85fr)]">
+            <div className="space-y-5">
+              <section className="rounded-lg border border-gray-200 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Transaction</p>
+                    <p className="mt-1 font-mono text-sm font-bold text-gray-900">{selectedOrder.orderNumber}</p>
+                  </div>
+                  <span className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${selectedOrder.status === 'delivered' ? 'bg-emerald-50 text-emerald-700' : selectedOrder.status === 'cancelled' ? 'bg-red-50 text-red-700' : 'bg-blue-50 text-blue-700'}`}>{formatStatus(selectedOrder.status)}</span>
+                </div>
+                <dl className="mt-4 grid grid-cols-2 gap-3 text-xs">
+                  <div><dt className="text-gray-500">Date</dt><dd className="mt-1 font-semibold text-gray-800">{formatDate(selectedOrder.createdAt)}</dd></div>
+                  <div><dt className="text-gray-500">Payment</dt><dd className="mt-1 font-semibold text-gray-800">{selectedOrder.paymentStatus === 'demo' ? 'Not charged (demo)' : selectedOrder.paymentStatus}</dd></div>
+                  <div><dt className="text-gray-500">Method</dt><dd className="mt-1 font-semibold text-gray-800">{selectedOrder.paymentMethod || 'Not specified'}</dd></div>
+                  <div><dt className="text-gray-500">Order ID</dt><dd className="mt-1 break-all font-mono text-[10px] text-gray-700">{selectedOrder.id}</dd></div>
+                </dl>
+              </section>
+              <section className="rounded-lg border border-gray-200 p-4">
+                <h3 className="text-xs font-semibold text-gray-900">Items in this seller order</h3>
+                <div className="mt-3 divide-y divide-gray-100">
+                  {selectedOrder.items.map((item) => (
+                    <div key={`${item.productId}-${item.name}`} className="flex items-start justify-between gap-3 py-2.5 text-xs">
+                      <div><p className="font-semibold text-gray-800">{item.name}</p><p className="mt-0.5 text-gray-500">{item.quantity} × {formatPeso(item.unitPrice)}</p></div>
+                      <span className="shrink-0 font-semibold text-gray-800">{formatPeso(item.unitPrice * item.quantity)}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-2 space-y-1 border-t border-gray-100 pt-3 text-xs">
+                  <div className="flex justify-between text-gray-600"><span>Customer order subtotal</span><span>{formatPeso(selectedOrder.subtotal)}</span></div>
+                  <div className="flex justify-between text-gray-600"><span>Customer shipping</span><span>{formatPeso(selectedOrder.shippingFee)}</span></div>
+                  <div className="flex justify-between pt-1 font-bold text-gray-900"><span>Customer order total</span><span>{formatPeso(selectedOrder.total)}</span></div>
+                  <p className="pt-1 text-[10px] text-gray-400">Order totals include items from all sellers; the item list above shows your products only.</p>
+                </div>
+              </section>
+            </div>
+            <div className="space-y-5">
+              <section className="rounded-lg border border-gray-200 p-4">
+                <h3 className="text-xs font-semibold text-gray-900">Customer delivery information</h3>
+                {selectedOrder.deliveryAddress ? (
+                  <dl className="mt-3 space-y-2 text-xs">
+                    <div><dt className="text-gray-500">Recipient</dt><dd className="mt-0.5 font-semibold text-gray-800">{selectedOrder.deliveryAddress.name || 'Not provided'}</dd></div>
+                    <div><dt className="text-gray-500">Phone</dt><dd className="mt-0.5 font-semibold text-gray-800">{selectedOrder.deliveryAddress.phone || 'Not provided'}</dd></div>
+                    {selectedOrder.deliveryAddress.email && <div><dt className="text-gray-500">Email</dt><dd className="mt-0.5 font-semibold text-gray-800">{selectedOrder.deliveryAddress.email}</dd></div>}
+                    <div><dt className="text-gray-500">Address</dt><dd className="mt-0.5 leading-relaxed text-gray-800">{[
+                      selectedOrder.deliveryAddress.address,
+                      selectedOrder.deliveryAddress.barangay && `Brgy. ${selectedOrder.deliveryAddress.barangay}`,
+                      selectedOrder.deliveryAddress.city,
+                      selectedOrder.deliveryAddress.province,
+                      selectedOrder.deliveryAddress.postalCode
+                    ].filter(Boolean).join(', ') || 'Not provided'}</dd></div>
+                    {selectedOrder.deliveryAddress.deliveryNotes && <div><dt className="text-gray-500">Delivery notes</dt><dd className="mt-0.5 whitespace-pre-wrap text-gray-800">{selectedOrder.deliveryAddress.deliveryNotes}</dd></div>}
+                  </dl>
+                ) : <p className="mt-3 text-xs text-gray-500">No delivery address is saved for this order.</p>}
+              </section>
+              <section className="rounded-lg border border-gray-200 p-3">
+                <h3 className="mb-2 px-1 text-xs font-semibold text-gray-900">Approximate delivery map</h3>
+                <SellerOrderMap
+                  city={selectedOrder.deliveryAddress?.city}
+                  province={selectedOrder.deliveryAddress?.province}
+                  originCity={user.sellerCity}
+                  originProvince={user.sellerProvince}
+                />
+              </section>
+            </div>
+          </div>
         </Modal>
       )}
     </div>

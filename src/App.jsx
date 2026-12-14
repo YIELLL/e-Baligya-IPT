@@ -7,6 +7,7 @@ import { ProductReviews, RatingSummary, ReviewForm } from './Reviews.jsx';
 import LazyView from './LazyView.jsx';
 import PhilippineSun from './PhilippineSun';
 import { groupMessageThreads } from './messageThreads.js';
+import { clearLegacyCart, mergeCarts, readCart, saveCart } from './cartStorage.js';
 import { estimatedArrival, isSamePlaceName, placeSearchNames } from './orderUtils.js';
 import { normalizeRegionSearchText } from './searchUtils.js';
 import ProductPage from './ProductPage.jsx';
@@ -70,6 +71,8 @@ const mapApiOrder = (order, customerEmail = '', customerName = '') => {
     status: ORDER_STATUS_LABELS[order.status] || order.status,
     paymentStatus: order.paymentStatus,
     createdAt: order.createdAt || '',
+    subtotal: order.subtotal,
+    shippingFee: order.shippingFee,
     date: Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }).format(date),
     payment: PAYMENT_METHOD_LABELS[order.paymentMethod] || 'Not selected',
     paymentMethod: PAYMENT_METHOD_LABELS[order.paymentMethod] || 'Not selected',
@@ -156,14 +159,7 @@ function App() {
   const [sortBy, setSortBy] = useState('featured');
   const [regionMenuOpen, setRegionMenuOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
-  const [cart, setCart] = useState(() => {
-    try {
-      const savedCart = JSON.parse(window.sessionStorage.getItem('ebaligya-cart') || '[]');
-      return Array.isArray(savedCart) ? savedCart : [];
-    } catch {
-      return [];
-    }
-  });
+  const [cart, setCart] = useState(() => readCart(''));
   const [selectedCartIds, setSelectedCartIds] = useState([]);
   const [modal, setModal] = useState('');
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -305,6 +301,16 @@ function App() {
   const itemCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const selectedCartItems = cart.filter((item) => selectedCartIds.includes(item.id));
   const selectedItemCount = selectedCartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const switchCartToUser = (userId) => {
+    const guestCart = readCart('');
+    const nextCart = userId ? mergeCarts(readCart(userId), guestCart) : guestCart;
+    if (userId) {
+      saveCart('', []);
+      clearLegacyCart();
+    }
+    setCart(nextCart);
+    setSelectedCartIds(nextCart.map((item) => item.id));
+  };
   const subtotal = selectedCartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const activeTrackedOrder = marketplaceOrders.find((order) => order.id === activeOrder.orderId);
   const trackingStatus = activeTrackedOrder?.status || activeOrder.status || 'Pending';
@@ -377,8 +383,8 @@ function App() {
   }, [currentUser]);
 
   useEffect(() => {
-    window.sessionStorage.setItem('ebaligya-cart', JSON.stringify(cart));
-  }, [cart]);
+    saveCart(currentUser.id, cart);
+  }, [cart, currentUser.id]);
 
   useEffect(() => {
     if (view !== 'admin' || !adminAuthenticated) return undefined;
@@ -440,11 +446,13 @@ function App() {
         const serverUser = authPayload.user;
         if (!serverUser) {
           setCurrentUser(guestUser);
+          switchCartToUser('');
           setAdminAuthenticated(false);
           setMarketplaceOrders([]);
         } else {
           const user = { ...guestUser, ...serverUser, isLoggedIn: true, paymentMethod: 'Not applicable' };
           setCurrentUser(user);
+          switchCartToUser(user.id);
           setProfileDraft(user);
           if (serverUser.role === 'seller') setView('seller');
           if (serverUser.role === 'admin') {
@@ -1300,6 +1308,7 @@ function App() {
 
       const user = { ...guestUser, ...payload.user, isLoggedIn: true };
       setCurrentUser(user);
+      switchCartToUser(user.id);
       setProfileDraft(user);
       setProfileEdit(false);
       setModal('');
@@ -1371,9 +1380,8 @@ function App() {
   const logoutUser = async () => {
     try {
       await apiRequest('/auth/logout', { method: 'POST' });
-      window.sessionStorage.removeItem('ebaligya-cart');
-      setCart([]);
-      setSelectedCartIds([]);
+      saveCart(currentUser.id, cart);
+      switchCartToUser('');
     } catch (error) {
       notify(error.message, 'error');
       return false;
@@ -1618,6 +1626,7 @@ function App() {
       }
       await refreshAdminData().catch((error) => setApiError(error.message));
       setCurrentUser({ ...guestUser, ...user, isLoggedIn: true });
+      switchCartToUser(user.id);
       setAdminAuthenticated(true);
       setAdminLoginError('');
       setModal('');
@@ -1636,6 +1645,8 @@ function App() {
       return;
     }
     clearOrderSession();
+    saveCart(currentUser.id, cart);
+    switchCartToUser('');
     setAdminAuthenticated(false);
     setCurrentUser({ ...guestUser, name: 'Account' });
     setModal('');
@@ -1651,6 +1662,8 @@ function App() {
       return;
     }
     clearOrderSession();
+    saveCart(currentUser.id, cart);
+    switchCartToUser('');
     setCurrentUser({ ...guestUser, name: 'Account' });
     setView('shop');
   };
@@ -1731,6 +1744,20 @@ function App() {
             }]);
             setProductStock((items) => ({ ...items, [product.id]: product.stock }));
           }}
+          onProductUpdated={(product) => {
+            setCatalogProducts((items) => items.map((item) => String(item.id) === String(product.id)
+              ? { ...item, ...product, image: product.image || FALLBACK_IMAGE }
+              : item));
+            setProductStock((items) => ({ ...items, [product.id]: product.stock }));
+          }}
+          onProductDeleted={(productId) => {
+            setCatalogProducts((items) => items.filter((item) => String(item.id) !== String(productId)));
+            setProductStock((items) => {
+              const next = { ...items };
+              delete next[productId];
+              return next;
+            });
+          }}
         />
       </LazyView>
     );
@@ -1741,6 +1768,7 @@ function App() {
       <>
         <LazyView>
           <AdminDashboard
+            userId={currentUser.id}
             products={adminProducts}
             orders={marketplaceOrders}
             customers={registeredCustomers}
@@ -1874,7 +1902,7 @@ function App() {
           />
         </LazyView>
         {modal === 'tracking' && (
-          <Modal title="Track order" icon="fa-location-dot" onClose={() => setModal('')} size="max-w-5xl">
+          <Modal title={view === 'admin' ? 'Order transaction details' : 'Track order'} icon="fa-location-dot" onClose={() => setModal('')} size="max-w-5xl">
             <div className="space-y-4">
               <div className="grid overflow-hidden rounded-xl border border-gray-200 bg-white lg:grid-cols-[1.4fr_.8fr]">
                 <section className="relative min-h-[330px] overflow-hidden bg-[#071b2d] sm:min-h-[420px]">
@@ -1894,14 +1922,27 @@ function App() {
                     <div className="rounded-lg border border-white/10 bg-white/[0.04] p-4">
                       <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Delivering to</p>
                       <p className="mt-2 text-sm font-semibold">{activeOrder.deliveryAddress.name}</p>
-                      <p className="mt-1 text-xs leading-relaxed text-slate-300">{activeOrder.deliveryAddress.address}, {activeOrder.deliveryAddress.city}, {activeOrder.deliveryAddress.province}</p>
+                      {view === 'admin' && (
+                        <div className="mt-2 space-y-1 text-xs text-slate-300">
+                          {activeOrder.deliveryAddress.phone && <p>Phone: {activeOrder.deliveryAddress.phone}</p>}
+                          {(activeOrder.deliveryAddress.email || activeTrackedOrder?.customerEmail) && <p className="break-all">Email: {activeOrder.deliveryAddress.email || activeTrackedOrder.customerEmail}</p>}
+                        </div>
+                      )}
+                      <p className="mt-2 text-xs leading-relaxed text-slate-300">{[
+                        activeOrder.deliveryAddress.address,
+                        activeOrder.deliveryAddress.barangay && `Brgy. ${activeOrder.deliveryAddress.barangay}`,
+                        activeOrder.deliveryAddress.city,
+                        activeOrder.deliveryAddress.province,
+                        activeOrder.deliveryAddress.postalCode
+                      ].filter(Boolean).join(', ')}</p>
+                      {activeOrder.deliveryAddress.deliveryNotes && <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-400">Note: {activeOrder.deliveryAddress.deliveryNotes}</p>}
                     </div>
                   ) : (
                     <p className="rounded-lg border border-amber-300/20 bg-amber-300/5 p-4 text-xs leading-relaxed text-amber-100">This order has no saved delivery address, so the map cannot show a destination.</p>
                   )}
                   {activeOrder.products?.length > 0 && (
                     <div className="rounded-lg border border-white/10 bg-white/[0.04] p-4">
-                      <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Package contents</p>
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">{view === 'admin' ? 'Transaction items' : 'Package contents'}</p>
                       <ul className="mt-2 space-y-2">
                         {activeOrder.products.map((product) => (
                           <li key={product.id} className="flex justify-between gap-3 text-xs">
@@ -1910,6 +1951,18 @@ function App() {
                           </li>
                         ))}
                       </ul>
+                    </div>
+                  )}
+                  {view === 'admin' && activeTrackedOrder && (
+                    <div className="rounded-lg border border-white/10 bg-white/[0.04] p-4">
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Payment and totals</p>
+                      <dl className="mt-2 space-y-2 text-xs">
+                        <div className="flex justify-between gap-3"><dt className="text-slate-400">Payment status</dt><dd className="text-right font-semibold">{activeTrackedOrder.paymentStatus}</dd></div>
+                        <div className="flex justify-between gap-3"><dt className="text-slate-400">Method</dt><dd className="text-right font-semibold">{activeOrder.paymentMethod}</dd></div>
+                        <div className="flex justify-between gap-3"><dt className="text-slate-400">Subtotal</dt><dd className="text-right font-semibold">{formatPeso(activeTrackedOrder.subtotal || 0)}</dd></div>
+                        <div className="flex justify-between gap-3"><dt className="text-slate-400">Shipping</dt><dd className="text-right font-semibold">{formatPeso(activeTrackedOrder.shippingFee || 0)}</dd></div>
+                        <div className="flex justify-between gap-3 border-t border-white/10 pt-2"><dt className="font-semibold text-slate-300">Total</dt><dd className="text-right font-bold">{formatPeso(activeOrder.totalAmount || 0)}</dd></div>
+                      </dl>
                     </div>
                   )}
                   <p className="text-[11px] leading-relaxed text-slate-400">Pins indicate approximate city or municipality centers. Live courier GPS is not connected.</p>
