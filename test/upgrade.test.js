@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -150,10 +150,13 @@ after(async () => {
 
 const product = (id) => db('products').where({ id }).first();
 
-test('sample products get their real province and photo', async () => {
+test('sample products get their real province, photo and description', async () => {
   const bread = await product('car-1');
   assert.equal(bread.province, 'Benguet');
-  assert.equal(bread.description, 'Baguio Country Club Raisin Bread from Benguet.');
+  const { description } = JSON.parse(readFileSync(new URL('../server/catalog.json', import.meta.url), 'utf8'))
+    .find(({ id }) => id === 'car-1');
+  assert.notEqual(description, 'Baguio Country Club Raisin Bread from Benguet.');
+  assert.equal(bread.description, description);
   assert.equal(bread.image, '/catalog-photos/car-1.jpg');
 });
 

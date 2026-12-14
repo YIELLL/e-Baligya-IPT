@@ -73,7 +73,8 @@ test('every sample product names an official province and has its photo', async 
   for (const product of products) {
     assert.ok(provinces.has(product.province), `${product.id}: ${product.province}`);
     assert.ok(existsSync(new URL(`../public${product.image}`, import.meta.url)), `${product.id}: ${product.image}`);
-    assert.ok(product.description.endsWith(`from ${product.province}.`), product.description);
+    assert.notEqual(product.description, `${product.name} from ${product.province}.`, product.id);
+    assert.ok(product.description.length > 40, product.id);
   }
 });
 

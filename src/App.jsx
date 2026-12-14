@@ -9,17 +9,15 @@ import PhilippineSun from './PhilippineSun';
 import { groupMessageThreads } from './messageThreads.js';
 import { estimatedArrival, isSamePlaceName, placeSearchNames } from './orderUtils.js';
 import { normalizeRegionSearchText } from './searchUtils.js';
+import ProductPage from './ProductPage.jsx';
+import { FALLBACK_IMAGE, formatPeso, formatProductLocation } from './productDisplay.js';
+import { productHash, productIdFromHash } from './productPage.js';
+import { useProductRoute } from './useProductRoute.js';
 import { completeGmailAddress, getGmailSuffixSuggestion, isValidEmail, isValidPhilippinePhone, validateDeliveryAddress } from './addressUtils.js';
 
-const FALLBACK_IMAGE = 'https://placehold.co/600x400/0b132b/fbbf24?text=E-Baligya+Pasalubong';
 const geocodeCache = new Map();
 const NO_REGION_DATA = { regions: [], coordinates: [] };
 const NO_SELLER_LOCATION = { province: '', city: '', barangay: '' };
-const formatPeso = (amount, decimals = 0) =>
-  `₱${Number(amount).toLocaleString('en-PH', {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals
-  })}`;
 const formatDeliveryAddress = (address) => [
   address.address,
   address.province,
@@ -117,12 +115,6 @@ const mapAdminSeller = (seller, products) => ({
   status: ({ approved: 'Verified', pending: 'Pending', rejected: 'Unverified' })[seller.status] || seller.status
 });
 
-const formatProductLocation = (product) => [
-  product.barangay ? `Brgy. ${product.barangay}` : '',
-  product.city,
-  product.province
-].filter(Boolean).join(', ') || product.region;
-
 const isOrderTrackable = (order) => order.status !== 'Cancelled' && ['demo', 'paid'].includes(order.paymentStatus);
 
 const NO_ACTIVE_ORDER = {
@@ -134,7 +126,8 @@ const NO_ACTIVE_ORDER = {
 };
 
 function App() {
-  const [view, setView] = useState('shop');
+  const [view, setView] = useState(() => (productIdFromHash(window.location.hash) ? 'product' : 'shop'));
+  const { productId, rememberShopPosition, closeProduct } = useProductRoute(view, setView);
   const [scrollToProducts, setScrollToProducts] = useState(false);
   const [adminAuthenticated, setAdminAuthenticated] = useState(false);
   const [adminLoginError, setAdminLoginError] = useState('');
@@ -925,7 +918,7 @@ function App() {
     }
   };
 
-  const addToCart = (product) => {
+  const addToCart = (product, quantity = 1) => {
     if (!requireCustomerAccount('add items to your basket')) return;
     const currentProduct = inventoryProducts.find((item) => item.id === product.id) || product;
     if (currentProduct.stock <= 0) {
@@ -934,14 +927,14 @@ function App() {
       return;
     }
     const existing = cart.find((item) => item.id === product.id);
-    if (existing && existing.quantity >= currentProduct.stock) {
+    if ((existing?.quantity || 0) + quantity > currentProduct.stock) {
       notify(`Only ${currentProduct.stock} ${currentProduct.name} available in stock.`, 'warning');
       return;
     }
     setCart((items) => {
       return existing
-        ? items.map((item) => item.id === currentProduct.id ? { ...item, stock: currentProduct.stock, quantity: item.quantity + 1 } : item)
-        : [...items, { ...currentProduct, quantity: 1 }];
+        ? items.map((item) => item.id === currentProduct.id ? { ...item, stock: currentProduct.stock, quantity: item.quantity + quantity } : item)
+        : [...items, { ...currentProduct, quantity }];
     });
     setSelectedCartIds((ids) => ids.includes(currentProduct.id) ? ids : [...ids, currentProduct.id]);
     notify(`Added ${currentProduct.name} to basket!`);
@@ -2115,8 +2108,11 @@ function App() {
             {filteredProducts.map((product) => (
               <article key={product.id} className="group flex flex-col overflow-hidden rounded-lg border border-gray-200 bg-white transition-colors duration-200 hover:border-gray-300">
                 <div className="relative h-44 w-full overflow-hidden bg-gray-100">
-                  <img src={product.image} alt={product.name} loading="lazy" onError={(event) => { event.currentTarget.src = FALLBACK_IMAGE; }} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" />
-                  {product.region && <span className="absolute left-2 top-2 rounded bg-gray-900/75 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wide text-white">{product.region} · {product.island}</span>}
+                  {/* The name below is the keyboard link, so the photo is skipped to avoid two stops per card. */}
+                  <a href={productHash(product.id)} onClick={rememberShopPosition} tabIndex={-1} aria-hidden="true" className="block h-full">
+                    <img src={product.image} alt={product.name} loading="lazy" onError={(event) => { event.currentTarget.src = FALLBACK_IMAGE; }} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" />
+                  </a>
+                  {product.region && <span className="pointer-events-none absolute left-2 top-2 rounded bg-gray-900/75 px-2 py-0.5 text-2xs font-semibold uppercase tracking-wide text-white">{product.region} · {product.island}</span>}
                 </div>
                 {/* Thin amber weave accent — a nod to banig / rattan crafts */}
                 <div className="h-[2px] bg-amber-100" />
@@ -2130,7 +2126,9 @@ function App() {
                       }
                     </p>
                     <RatingSummary rating={product.rating} reviewCount={product.reviewCount} onOpen={() => openProductReviews(product)} />
-                    <h3 className="text-sm font-semibold leading-snug text-gray-900">{product.name}</h3>
+                    <h3 className="text-sm font-semibold leading-snug text-gray-900">
+                      <a href={productHash(product.id)} onClick={rememberShopPosition} className="rounded underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600">{product.name}</a>
+                    </h3>
                     <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-gray-500">{product.description}</p>
                   </div>
                   <div className="mt-4 flex items-center justify-between border-t border-gray-100 pt-3">
@@ -2159,6 +2157,16 @@ function App() {
         )}
       </main>
     </>
+  ) : view === 'product' ? (
+        <ProductPage
+          product={inventoryProducts.find((item) => String(item.id) === productId)}
+          status={catalogStatus}
+          inCart={cart.find((item) => String(item.id) === productId)?.quantity || 0}
+          onBack={closeProduct}
+          onRetry={() => setReloadAttempt((attempt) => attempt + 1)}
+          onAdd={addToCart}
+          onContactSeller={openSellerContact}
+        />
   ) : view === 'messages' ? (
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
           <button type="button" onClick={() => setView('shop')} className="mb-5 inline-flex items-center gap-2 rounded-md border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-600 transition hover:border-gray-300 hover:bg-gray-50 hover:text-gray-900">

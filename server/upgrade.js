@@ -55,9 +55,10 @@ async function fillSampleProducts(knex, catalog, provinces) {
     const changes = {};
     if (!provinces.has(product.province)) {
       changes.province = sample.province;
-      if (product.description === `${product.name} from ${product.province}.`) {
-        changes.description = `${product.name} from ${sample.province}.`;
-      }
+    }
+    // Only the placeholder is replaced, so a description someone wrote is kept.
+    if (product.description === `${product.name} from ${product.province}.`) {
+      changes.description = sample.description;
     }
     if (!product.image) changes.image = sample.image;
     if (Object.keys(changes).length) await knex('products').where({ id: product.id }).update(changes);

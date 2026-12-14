@@ -58,7 +58,7 @@ Use `SMTP_SECURE=true` with an implicit-TLS SMTP endpoint, commonly port 465; us
 
 ## Ratings and reviews
 
-Once an order shows **Delivered**, the customer can rate each of its products from **My Orders**: taste, packaging, and freshness from 1 to 5, with an optional comment of up to 1,000 characters. Each customer has one review per product and can edit it. A product's score is the average of its reviews. Shoppers open the reviews from the product card and can sort the shop by **Highest Rated**; sellers see the same scores and comments in their console.
+Once an order shows **Delivered**, the customer can rate each of its products from **My Orders**: taste, packaging, and freshness from 1 to 5, with an optional comment of up to 1,000 characters. Each customer has one review per product and can edit it. A product's score is the average of its reviews. Shoppers open the reviews from the product card or the product's own page, and can sort the shop by **Highest Rated**; sellers see the same scores and comments in their console.
 
 ## Data
 
@@ -66,7 +66,7 @@ The database is the only place the running app reads locations and products from
 
 - **Locations** (regions, provinces, cities or municipalities, and barangays) are copied into the database from the bundled PSGC snapshot, `server/philippine-locations.json`, when the location tables are empty.
 - **Products** are copied from `server/catalog.json` only when the products table is empty. A product's region and island group come from its province. Catalog photos are files in `public/catalog-photos`, and each product stores the path to its photo.
-- **Existing databases** are upgraded in place when the app starts: Maguindanao del Sur is renamed to Maguindanao, city names take their official spelling, the sample products get a province and photo path, and the separate region and island columns on products are removed. Back up `data/e-baligya.sqlite` first if you want to be able to go back.
+- **Existing databases** are upgraded in place when the app starts: Maguindanao del Sur is renamed to Maguindanao, city names take their official spelling, the sample products get a province, photo path, and description (only where the description is still the placeholder), and the separate region and island columns on products are removed. Back up `data/e-baligya.sqlite` first if you want to be able to go back.
 
 ## Generated presentation records
 

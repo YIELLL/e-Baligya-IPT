@@ -7,7 +7,7 @@
     "price": 240,
     "stock": 20,
     "badge": "",
-    "description": "Eng Bee Tin Hopia from Metro Manila.",
+    "description": "Flaky round pastry with a sweet, soft filling, a familiar pasalubong from Manila's Chinatown. Good with coffee or tea.",
     "image": "/catalog-photos/ncr-1.webp"
   },
   {
@@ -18,7 +18,7 @@
     "price": 180,
     "stock": 20,
     "badge": "",
-    "description": "Goldilocks Red Ribbon Polvoron from Metro Manila.",
+    "description": "Sweet, crumbly powdered-milk candy pressed into small bars. It melts in the mouth and is easy to share.",
     "image": "/catalog-photos/ncr-2.jpg"
   },
   {
@@ -29,7 +29,7 @@
     "price": 360,
     "stock": 20,
     "badge": "",
-    "description": "Mary Grace Ensaymada from Metro Manila.",
+    "description": "Soft, buttery brioche finished with butter, sugar and grated cheese. Warm it briefly before serving for the best texture.",
     "image": "/catalog-photos/ncr-3.png"
   },
   {
@@ -40,7 +40,7 @@
     "price": 320,
     "stock": 20,
     "badge": "",
-    "description": "Baguio Country Club Raisin Bread from Benguet.",
+    "description": "Soft sweet loaf studded with raisins, baked in the cool hills of Baguio. Enjoy it toasted or straight from the pack.",
     "image": "/catalog-photos/car-1.jpg"
   },
   {
@@ -51,7 +51,7 @@
     "price": 380,
     "stock": 20,
     "badge": "",
-    "description": "Good Shepherd Ube Jam from Benguet.",
+    "description": "Thick, smooth jam made from purple yam, deep in color and flavor. Spread it on bread or eat it by the spoonful.",
     "image": "/catalog-photos/car-2.webp"
   },
   {
@@ -62,7 +62,7 @@
     "price": 190,
     "stock": 20,
     "badge": "",
-    "description": "Lengua de Gato from Benguet.",
+    "description": "Thin, crisp butter cookies shaped like a cat's tongue. Light, sweet and hard to stop eating.",
     "image": "/catalog-photos/car-3.jpg"
   },
   {
@@ -73,7 +73,7 @@
     "price": 520,
     "stock": 20,
     "badge": "",
-    "description": "Bagnet from Ilocos Sur.",
+    "description": "Ilocano pork belly boiled, dried and deep-fried until the skin blisters and crunches. Best with tomatoes and sukang Iloko.",
     "image": "/catalog-photos/region-i-1.jpg"
   },
   {
@@ -84,7 +84,7 @@
     "price": 210,
     "stock": 20,
     "badge": "",
-    "description": "Royal Bibingka from Ilocos Sur.",
+    "description": "Small, soft rice cakes with a chewy bite and a creamy, buttery topping. A sweet stop on any trip through Vigan.",
     "image": "/catalog-photos/region-i-2.jpg"
   },
   {
@@ -95,7 +95,7 @@
     "price": 280,
     "stock": 20,
     "badge": "",
-    "description": "Vigan Longganisa from Ilocos Sur.",
+    "description": "Garlicky Ilocano sausage with a tangy, savory kick. Fry it until browned and serve with garlic rice and egg.",
     "image": "/catalog-photos/region-i-3.jpg"
   },
   {
@@ -106,7 +106,7 @@
     "price": 190,
     "stock": 20,
     "badge": "",
-    "description": "Alcala Milk Candy from Cagayan.",
+    "description": "Chewy, creamy candy slowly cooked from milk and sugar in Alcala. A simple sweet with a rich dairy taste.",
     "image": "/catalog-photos/region-ii-1.jpg"
   },
   {
@@ -117,7 +117,7 @@
     "price": 180,
     "stock": 20,
     "badge": "",
-    "description": "Chicharabao from Cagayan.",
+    "description": "Carabao-skin cracklings, puffed light and crisp. Dip them in spiced vinegar as a snack or with drinks.",
     "image": "/catalog-photos/region-ii-2.jpg"
   },
   {
@@ -128,7 +128,7 @@
     "price": 170,
     "stock": 20,
     "badge": "",
-    "description": "Piat Ybanag Candy from Cagayan.",
+    "description": "Homemade sweets from Piat, made in the Ybanag tradition. Soft, rich and wrapped one by one for sharing.",
     "image": "/catalog-photos/region-ii-3.jpg"
   },
   {
@@ -139,7 +139,7 @@
     "price": 180,
     "stock": 20,
     "badge": "",
-    "description": "Pastillas de Leche from Bulacan.",
+    "description": "Soft milk candy rolled in sugar and wrapped in paper, a Bulacan favorite. Creamy, sweet and tender.",
     "image": "/catalog-photos/region-iii-1.webp"
   },
   {
@@ -150,7 +150,7 @@
     "price": 220,
     "stock": 20,
     "badge": "",
-    "description": "Sasmuan Polvoron from Pampanga.",
+    "description": "Fine, buttery polvoron from the Kapampangan town of Sasmuan. Crumbles softly and tastes of toasted flour and milk.",
     "image": "/catalog-photos/region-iii-2.jpg"
   },
   {
@@ -161,7 +161,7 @@
     "price": 200,
     "stock": 20,
     "badge": "",
-    "description": "Tibok-Tibok from Pampanga.",
+    "description": "Silky carabao-milk pudding topped with toasted coconut curds. Keep it chilled and serve in slices.",
     "image": "/catalog-photos/region-iii-3.jpg"
   },
   {
@@ -172,7 +172,7 @@
     "price": 340,
     "stock": 20,
     "badge": "",
-    "description": "Buko Pie from Laguna.",
+    "description": "Pie filled with layers of tender young coconut in a golden crust. The classic thing to bring home from Laguna.",
     "image": "/catalog-photos/region-iv-a-1.jpg"
   },
   {
@@ -183,7 +183,7 @@
     "price": 180,
     "stock": 20,
     "badge": "",
-    "description": "Espasol from Laguna.",
+    "description": "Soft, chewy rice-flour and coconut rolls dusted with toasted rice powder. Mildly sweet and fragrant.",
     "image": "/catalog-photos/region-iv-a-2.jpg"
   },
   {
@@ -194,7 +194,7 @@
     "price": 230,
     "stock": 20,
     "badge": "",
-    "description": "Masiram Chicharon from Batangas.",
+    "description": "Crunchy pork cracklings from Batangas, seasoned and fried until crisp. Serve with vinegar for dipping.",
     "image": "/catalog-photos/region-iv-a-3.jpg"
   },
   {
@@ -205,7 +205,7 @@
     "price": 190,
     "stock": 20,
     "badge": "",
-    "description": "Arrowroot Cookies from Marinduque.",
+    "description": "Light cookies made with arrowroot flour that dissolve gently as you eat them. A long-loved Marinduque treat.",
     "image": "/catalog-photos/region-iv-b-1.jpg"
   },
   {
@@ -216,7 +216,7 @@
     "price": 310,
     "stock": 20,
     "badge": "",
-    "description": "Baker's Hill Hopia from Palawan.",
+    "description": "Round baked pastry with a sweet filling and a tender, flaky crust. A popular take-home from Puerto Princesa visits.",
     "image": "/catalog-photos/region-iv-b-2.jpg"
   },
   {
@@ -227,7 +227,7 @@
     "price": 350,
     "stock": 20,
     "badge": "",
-    "description": "Cashew Nuts from Palawan.",
+    "description": "Whole cashew nuts from Palawan, roasted for a buttery crunch. Snack on them as they are or add them to desserts.",
     "image": "/catalog-photos/region-iv-b-3.jpg"
   },
   {
@@ -238,7 +238,7 @@
     "price": 360,
     "stock": 20,
     "badge": "",
-    "description": "Bicol Express in Jars from Albay.",
+    "description": "The spicy Bicolano dish of pork, chilies and coconut milk, packed in a jar. Heat it up and serve over hot rice.",
     "image": "/catalog-photos/region-v-1.webp"
   },
   {
@@ -249,7 +249,7 @@
     "price": 390,
     "stock": 20,
     "badge": "",
-    "description": "Pili Nut Candies from Albay.",
+    "description": "Sweet candies made with pili nuts, rich and crunchy. A signature pasalubong from the Bicol region.",
     "image": "/catalog-photos/region-v-2.jpg"
   },
   {
@@ -260,7 +260,7 @@
     "price": 180,
     "stock": 20,
     "badge": "",
-    "description": "Toasted Siopao from Camarines Sur.",
+    "description": "Filled bun toasted until the outside turns lightly crisp while the inside stays soft. Reheat before eating.",
     "image": "/catalog-photos/region-v-3.jpg"
   },
   {
@@ -271,7 +271,7 @@
     "price": 210,
     "stock": 20,
     "badge": "",
-    "description": "Barquillos & Barquiron from Iloilo.",
+    "description": "Thin, crisp rolled wafers paired with their filled cousin, barquiron. Buttery, sweet and delicate.",
     "image": "/catalog-photos/region-vi-1.webp"
   },
   {
@@ -282,7 +282,7 @@
     "price": 190,
     "stock": 20,
     "badge": "",
-    "description": "Biscocho from Iloilo.",
+    "description": "Bread slices brushed with butter and sugar, then baked until hard and crisp. Made for dipping in coffee.",
     "image": "/catalog-photos/region-vi-2.jpg"
   },
   {
@@ -293,7 +293,7 @@
     "price": 230,
     "stock": 20,
     "badge": "",
-    "description": "MERZCI Piaya from Negros Occidental.",
+    "description": "Flat, round pastry filled with chewy muscovado and sprinkled with sesame seeds. A sweet taste of Negros.",
     "image": "/catalog-photos/region-vi-3.jpg"
   },
   {
@@ -304,7 +304,7 @@
     "price": 340,
     "stock": 20,
     "badge": "",
-    "description": "Dried Mangoes from Cebu.",
+    "description": "Ripe Cebu mangoes sliced and dried into chewy, golden pieces. Sweet with a gentle tang.",
     "image": "/catalog-photos/region-vii-1.jpg"
   },
   {
@@ -315,7 +315,7 @@
     "price": 190,
     "stock": 20,
     "badge": "",
-    "description": "Otap from Cebu.",
+    "description": "Oval puff pastry coated in sugar and baked until it shatters at the first bite. A Cebu classic.",
     "image": "/catalog-photos/region-vii-2.jpg"
   },
   {
@@ -326,7 +326,7 @@
     "price": 220,
     "stock": 20,
     "badge": "",
-    "description": "Peanut Kisses from Bohol.",
+    "description": "Small dome-shaped peanut cookies from Bohol with a crisp, nutty sweetness. Easy to pack and share.",
     "image": "/catalog-photos/region-vii-3.jpg"
   },
   {
@@ -337,7 +337,7 @@
     "price": 290,
     "stock": 20,
     "badge": "",
-    "description": "Binagol from Leyte.",
+    "description": "Taro pudding with coconut milk, set inside a coconut shell and wrapped in leaves. Dense, creamy and sweet.",
     "image": "/catalog-photos/region-viii-1.jpg"
   },
   {
@@ -348,7 +348,7 @@
     "price": 220,
     "stock": 20,
     "badge": "",
-    "description": "Chocolate Moron from Leyte.",
+    "description": "Chocolate sticky-rice roll wrapped in banana leaf, soft and chewy. A much-loved sweet from Leyte.",
     "image": "/catalog-photos/region-viii-2.jpg"
   },
   {
@@ -359,7 +359,7 @@
     "price": 180,
     "stock": 20,
     "badge": "",
-    "description": "Salukara from Samar.",
+    "description": "Soft native pancake from ground glutinous rice, lightly tangy and sweet. Best eaten fresh and warm.",
     "image": "/catalog-photos/region-viii-3.jpg"
   },
   {
@@ -370,7 +370,7 @@
     "price": 360,
     "stock": 20,
     "badge": "",
-    "description": "Alavar Sauce from Zamboanga del Sur.",
+    "description": "Creamy Zamboanga seafood sauce with coconut milk and savory spices. Pour it over crab, shrimp or fish.",
     "image": "/catalog-photos/region-ix-1.jpg"
   },
   {
@@ -381,7 +381,7 @@
     "price": 300,
     "stock": 20,
     "badge": "",
-    "description": "Dried Seafood from Zamboanga del Sur.",
+    "description": "Sun-dried catch from the waters around Zamboanga. Fry until crisp and serve with vinegar and rice.",
     "image": "/catalog-photos/region-ix-2.jpg"
   },
   {
@@ -392,7 +392,7 @@
     "price": 210,
     "stock": 20,
     "badge": "",
-    "description": "Lokot-Lokot from Zamboanga del Sur.",
+    "description": "Crisp, rolled rice-flour snack fried until golden. Light, lacy and only mildly sweet.",
     "image": "/catalog-photos/region-ix-3.webp"
   },
   {
@@ -403,7 +403,7 @@
     "price": 450,
     "stock": 20,
     "badge": "",
-    "description": "Cagayan de Oro Ham from Misamis Oriental.",
+    "description": "Sweet-savory cured ham made the Cagayan de Oro way. Slice and pan-fry for breakfast or holiday tables.",
     "image": "/catalog-photos/region-x-1.jpg"
   },
   {
@@ -414,7 +414,7 @@
     "price": 240,
     "stock": 20,
     "badge": "",
-    "description": "Cheding’s Toasted Peanuts from Lanao del Norte.",
+    "description": "Toasted peanuts with a clean, nutty crunch and a touch of seasoning. A handy snack for the road.",
     "image": "/catalog-photos/region-x-2.jpg"
   },
   {
@@ -425,7 +425,7 @@
     "price": 310,
     "stock": 20,
     "badge": "",
-    "description": "Vjandep Pastel from Camiguin.",
+    "description": "Soft Camiguin buns filled with sweet, creamy yema. The island's favorite thing to take home.",
     "image": "/catalog-photos/region-x-3.webp"
   },
   {
@@ -436,7 +436,7 @@
     "price": 260,
     "stock": 20,
     "badge": "",
-    "description": "Lola Abon’s Durian Candies from Davao del Sur.",
+    "description": "Chewy candies made with real Davao durian, rich and aromatic. A friendly first taste of the king of fruits.",
     "image": "/catalog-photos/region-xi-1.jpg"
   },
   {
@@ -447,7 +447,7 @@
     "price": 380,
     "stock": 20,
     "badge": "",
-    "description": "Malagos Dark Chocolate from Davao del Sur.",
+    "description": "Dark chocolate made from Davao cacao, with a deep, slightly fruity flavor. Keep it cool and dry.",
     "image": "/catalog-photos/region-xi-2.webp"
   },
   {
@@ -458,7 +458,7 @@
     "price": 220,
     "stock": 20,
     "badge": "",
-    "description": "Durian Chips from South Cotabato.",
+    "description": "Thin durian slices fried into crisp chips. Crunchy, lightly sweet and milder in aroma than the fresh fruit.",
     "image": "/catalog-photos/region-xii-1.jpg"
   },
   {
@@ -469,7 +469,7 @@
     "price": 390,
     "stock": 20,
     "badge": "",
-    "description": "Frozen Processed Tuna Cuts from South Cotabato.",
+    "description": "Cleaned tuna cuts kept frozen for home cooking. Good grilled, fried or in sinigang; keep frozen until use.",
     "image": "/catalog-photos/region-xii-2.webp"
   },
   {
@@ -480,7 +480,7 @@
     "price": 290,
     "stock": 20,
     "badge": "",
-    "description": "Tuna Chicharon from South Cotabato.",
+    "description": "Crisp, savory tuna-skin crackers. A crunchy snack on its own or with a vinegar dip.",
     "image": "/catalog-photos/region-xii-3.webp"
   },
   {
@@ -491,7 +491,7 @@
     "price": 170,
     "stock": 20,
     "badge": "",
-    "description": "Banana Chips from Agusan del Norte.",
+    "description": "Ripe bananas sliced thin and fried into sweet, crunchy chips. A dependable snack from Agusan.",
     "image": "/catalog-photos/region-xiii-1.jpg"
   },
   {
@@ -502,7 +502,7 @@
     "price": 260,
     "stock": 20,
     "badge": "",
-    "description": "Danggit from Surigao del Norte.",
+    "description": "Butterflied, sun-dried fish that fries up crisp and savory. A breakfast favorite with rice and vinegar.",
     "image": "/catalog-photos/region-xiii-2.png"
   },
   {
@@ -513,7 +513,7 @@
     "price": 200,
     "stock": 20,
     "badge": "",
-    "description": "Sayongsong from Surigao del Norte.",
+    "description": "Ground rice cooked with calamansi, muscovado and peanuts, wrapped in a banana-leaf cone. Sweet with a citrus lift.",
     "image": "/catalog-photos/region-xiii-3.avif"
   },
   {
@@ -524,7 +524,7 @@
     "price": 220,
     "stock": 20,
     "badge": "",
-    "description": "Dodol from Maguindanao.",
+    "description": "Sticky, dark sweet of rice flour, coconut milk and sugar, stirred slowly until thick. A Maguindanaon celebration treat.",
     "image": "/catalog-photos/barmm-1.jpg"
   },
   {
@@ -535,7 +535,7 @@
     "price": 190,
     "stock": 20,
     "badge": "",
-    "description": "Kumukunsi from Maguindanao.",
+    "description": "Maguindanaon rice-flour snack, fried until golden and crisp. Lightly sweet and made for sharing.",
     "image": "/catalog-photos/barmm-2.jpg"
   },
   {
@@ -546,7 +546,7 @@
     "price": 250,
     "stock": 20,
     "badge": "",
-    "description": "Palapa (Marawi) from Lanao del Sur.",
+    "description": "Maranao condiment of native scallion, ginger and chili. Spoon it over rice, fish or grilled meat.",
     "image": "/catalog-photos/barmm-3.jpg"
   }
 ]
