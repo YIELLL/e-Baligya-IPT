@@ -606,10 +606,6 @@ export default function AdminDashboard({
         </nav>
 
         <div className="space-y-1 border-t border-gray-800 p-3">
-          <button type="button" onClick={onBackToShop} className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-gray-400 hover:bg-gray-900 hover:text-white">
-            <i className="fa-solid fa-store w-4 text-center" aria-hidden="true"></i>
-            Back to marketplace
-          </button>
           <button type="button" onClick={onSignOut} className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-gray-400 hover:bg-gray-900 hover:text-white">
             <i className="fa-solid fa-right-from-bracket w-4 text-center" aria-hidden="true"></i>
             Sign out
